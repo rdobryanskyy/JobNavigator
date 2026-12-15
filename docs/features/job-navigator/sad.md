@@ -236,9 +236,42 @@ sequenceDiagram
 
 ## 7. Deployment view
 
+Система працює локально на macOS через Docker Compose. Чотири контейнери: Backend API (FastAPI), Background Worker (APScheduler + Playwright), Web Dashboard (React SPA через nginx), PostgreSQL. LM Studio працює на хост-машині macOS, доступний через `host.docker.internal`. Один користувач, горизонтальне масштабування не потрібне.
+
+**Monitoring:**
+- Adapter health dashboard — статус кожного адаптера: працює / помилка / обмежений (spec AC-12)
+- API response time logging — p95 latency per endpoint
+- Cloud AI budget tracking — поточні витрати vs ліміт $50/місяць
+- Worker scraping queue lag — затримка між запланованим та фактичним запуском
+
+**Scaling thresholds:**
+- PostgreSQL комфортно для ≤ 100 000 вакансій (роки даних для одного користувача)
+- Якщо кількість вакансій перевищить 500 000, розглянути партиціонування за датою
+
 ## 8. Crosscutting concepts
 
+| Concept | Convention | Where defined |
+|---|---|---|
+| Logging | Structured Python logging, fields `module=<name>`, level INFO/ERROR | Upstream conventions |
+| Authentication | None — один користувач, доступ тільки через localhost | spec §3 Non-goals |
+| Error handling | Python exceptions → FastAPI `HTTPException` → JSON error responses | Upstream conventions |
+| ID strategy | Auto-increment integer IDs (PostgreSQL SERIAL) | Upstream conventions |
+| Internationalization | Двомовні документи (DE/EN для CV/Cover Letter); UI англійською | spec AC-02 |
+| Observability | Health check endpoint + adapter status dashboard | spec AC-12 |
+| Rate limiting | Per-adapter rate limits з exponential backoff | spec §6.1 |
+| Data boundary | Cloud AI отримує тільки тексти вакансій + ключові слова навичок; Master CV залишається локально | ADR-0004, spec §6.1 |
+
 ## 9. Architecture decisions
+
+| # | Title | Status | Section |
+|---|---|---|---|
+| 0001 | Select backend-service, web-frontend and worker as target surfaces | Accepted | §4 |
+| 0002 | Keep React SPA for the web-frontend surface | Accepted | §4 |
+| 0003 | Fork and extend JobNavigator v3.1 | Accepted | §4 |
+| 0004 | Use hybrid AI with cloud scoring and local generation | Accepted | §4 |
+| 0005 | Use per-board adapters with uniform contract | Accepted | §4 |
+
+The ADR files are in `docs/features/job-navigator/adr/NNNN-<title>.md`.
 
 ## 10. Quality requirements
 
