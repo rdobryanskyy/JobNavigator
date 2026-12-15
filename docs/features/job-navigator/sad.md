@@ -169,6 +169,71 @@ C4Container
 
 ## 6. Runtime view
 
+**Critical flow 1: Job scraping, scoring and search**
+
+```mermaid
+sequenceDiagram
+    participant Worker as Background Worker
+    participant Boards as German Job Boards
+    participant DB as PostgreSQL
+    participant CloudAI as Cloud AI Provider
+    actor JobSeeker as Job Seeker
+    participant SPA as Web Dashboard
+    participant API as Backend API
+
+    Note over Worker,Boards: Async: scheduled scraping
+    Worker->>Boards: scrape jobs (per adapter schedule)
+    Boards-->>Worker: raw job listings
+    Worker->>Worker: normalize + deduplicate (Content Hash + fuzzy match)
+    Worker->>DB: save new/updated jobs
+    Worker->>CloudAI: score job (job text + skills)
+    CloudAI-->>Worker: relevance score + explanation
+    Worker->>DB: save score
+
+    Note over JobSeeker,API: Sync: dashboard search
+    JobSeeker->>SPA: open dashboard, set search filters
+    SPA->>API: search with Search Profile filters
+    API->>DB: query scored jobs with filters
+    DB-->>API: filtered + scored jobs
+    API-->>SPA: sorted job list with scores
+    SPA-->>JobSeeker: show scored jobs with explanations
+```
+
+**Critical flow 2: CV generation, fact verification and approval**
+
+```mermaid
+sequenceDiagram
+    actor JobSeeker as Job Seeker
+    participant SPA as Web Dashboard
+    participant API as Backend API
+    participant DB as PostgreSQL
+    participant LocalAI as Local AI Provider
+
+    JobSeeker->>SPA: select job, request document generation
+    SPA->>API: generate documents for job
+    API->>DB: check Master CV exists
+    DB-->>API: Master CV data
+
+    alt Master CV is missing
+        API-->>SPA: error — upload Master CV first
+        SPA-->>JobSeeker: show error message
+    else Master CV exists
+        API->>API: detect job language (DE/EN)
+        API->>LocalAI: generate Tailored CV + Cover Letter
+        LocalAI-->>API: generated documents
+        API->>API: verify facts vs Master CV (each fact must have a source)
+        API->>DB: save Application (status: Documents Ready)
+        API-->>SPA: documents ready for review
+        SPA-->>JobSeeker: show documents with fact sources
+
+        JobSeeker->>SPA: review and approve
+        SPA->>API: approve Application
+        API->>DB: update status to Approved
+        API-->>SPA: confirmation
+        SPA-->>JobSeeker: Application approved
+    end
+```
+
 ## 7. Deployment view
 
 ## 8. Crosscutting concepts
