@@ -272,6 +272,9 @@ sequenceDiagram
 | 0005 | Use per-board adapters with uniform contract | Accepted | §4 |
 | 0006 | Use two-stage deduplication with Content Hash and fuzzy match | Accepted | §10 |
 | 0007 | Verify Tailored CV facts with automated source tracing | Accepted | §10 |
+| 0008 | Use a five-state machine for Application lifecycle | Accepted | §11 |
+| 0009 | Generate bilingual documents with auto-language-detection | Accepted | §11 |
+| 0010 | Enforce Master CV read-only for automated processes | Accepted | §11 |
 
 The ADR files are in `docs/features/job-navigator/adr/NNNN-<title>.md`.
 
@@ -299,4 +302,38 @@ The ADR files are in `docs/features/job-navigator/adr/NNNN-<title>.md`.
 
 ## 11. Risks and technical debt
 
+| Risk / debt | Severity | Mitigation | Owner |
+|---|---|---|---|
+| Upstream fork viability — функції upstream JobNavigator v3.1 можуть не працювати як заявлено | High | Stage 0 аудит перед implementation; fallback: побудувати з нуля з тим самим стеком | Job Seeker |
+| Job board anti-scraping — CAPTCHA, IP-бан, rate limiting на зовнішніх сайтах | High | Per-adapter rate limits, exponential backoff, health reporting; ніколи не обходити захист | Job Seeker |
+| Cloud AI budget overrun — витрати > $50/місяць | Medium | Моніторинг витрат, local AI fallback для скорингу, batch scoring | Job Seeker |
+| AI hallucination у Tailored CV — AI додає факти, яких немає в Master CV | Medium | Автоматична звірка фактів (ADR-0007) + обов'язкове людське Approval | Job Seeker |
+| Upstream breaking changes — зміни в upstream ламають наші розширення | Medium | Зафіксувати версію upstream, selective cherry-pick, integration tests | Job Seeker |
+| Local LLM quality — локальні моделі можуть не генерувати достатньо якісні CV/Cover Letter | Medium | Тестування різних моделей під час Stage 0; fallback: cloud AI для генерації (з розширенням data boundary) | Job Seeker |
+| Open architectural decision: які функції upstream реально працюють? | Open question | Resolve before sdd:implement (Stage 0 audit); default: всі заявлені функції працюють | Job Seeker |
+| Open architectural decision: які локальні LLM використовувати? | Open question | Resolve before sdd:implement; default: визначити під час Stage 0 тестування | Job Seeker |
+
+**Accepted debt (acceptable in v1, plan to fix later):**
+- Немає багатокористувацької підтримки (spec §3 — by design, персональний інструмент)
+- Немає автоматичної подачі заявок (spec §3 — by design, людське схвалення обов'язкове)
+- Browser Autofill (Chrome Extension) не в MVP (spec §3 — потребує окремого релізного циклу)
+- Немає event-schema versioning (Worker та API використовують спільну БД, немає формального контракту між ними)
+
 ## 12. Glossary
+
+| Term | Meaning |
+|---|---|
+| Job Seeker | Єдиний користувач системи. IT-фахівець рівня Technical Lead / Solution Architect, який шукає роботу в Німеччині |
+| Job Source | Зовнішня платформа з вакансіями (job board або агрегатор). Приклади: Arbeitsagentur, Indeed, StepStone |
+| Job Source Adapter | Модуль коду, який збирає або запитує вакансії з одного Job Source. Єдиний контракт: search / fetch_details / health_check / normalize |
+| Source Registry | Сховище конфігурації всіх Job Source: URL, тип адаптера, розклад, статус |
+| Job | Нормалізована вакансія з будь-якого джерела. Єдина структура незалежно від джерела |
+| Search Profile | Структурований набір фільтрів пошуку: назви посад, навички, географія, зарплата, мова, рівень |
+| Master CV | Канонічний резюме-документ, який підтримує тільки Job Seeker. AI ніколи не редагує Master CV (ADR-0010) |
+| Tailored CV | Копія Master CV, адаптована AI для конкретної вакансії. Зберігає джерело кожного факту (ADR-0007) |
+| Cover Letter | Супровідний лист (Anschreiben), згенерований AI для конкретної вакансії |
+| Application | Пакет документів (Tailored CV + Cover Letter), підготовлений для однієї вакансії. Стани: Draft → Documents Ready → Approved → Applied + Withdrawn (ADR-0008) |
+| Approval | Людська перевірка Application перед подачею. Автоматичне відправлення вимкнене |
+| Content Hash | SHA-хеш тексту вакансії для визначення дублікатів та відстеження змін (ADR-0006) |
+| AI Provider | Сервіс для обробки тексту: хмарний (Claude, ChatGPT, Gemini) для скорингу або локальний (LM Studio, Ollama) для генерації (ADR-0004) |
+| Browser Autofill | Chrome-розширення, яке заповнює форми на зовнішніх job-board сайтах даними зі схваленої Application. Не є частиною MVP |
