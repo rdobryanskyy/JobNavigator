@@ -4,7 +4,7 @@ owner: "Rostyslav Dobryanskyy"
 reviewers: ["Tech Lead"]
 updated_at: "2026-12-15"
 feature_size: "XL"
-target_surfaces: []
+target_surfaces: [backend-service, web-frontend, worker]
 ---
 
 # Software Architecture Document — job-navigator
@@ -93,6 +93,18 @@ C4Context
 ```
 
 ## 4. Solution strategy
+
+**Top strategic choices (the seeds for ADRs):**
+
+1. **Three target surfaces: backend-service + web-frontend + worker** — система складається з REST API (FastAPI), SPA dashboard (React 18 + Vite) і фонового worker (APScheduler). Worker відокремлений від API, щоб scraping та AI-скоринг не впливали на доступність dashboard. → ADR-0001
+
+2. **SPA для web-frontend** — зберігаємо upstream React SPA. Для localhost-інструменту одного користувача SEO та початковий час завантаження не є критичними. SPA дає плавний app-like досвід. → ADR-0002
+
+3. **Fork-and-extend upstream JobNavigator v3.1** — використовуємо upstream як фундамент. Не будуємо з нуля. Upstream вже має dashboard, PostgreSQL storage, AI scoring, CV tailoring та application tracking. Ризик: Stage 0 аудит може показати, що upstream не працює як заявлено. → ADR-0003
+
+4. **Гібридний AI: хмарний скоринг + локальна генерація** — Cloud AI (Claude/ChatGPT/Gemini) обробляє скоринг та класифікацію вакансій (отримує тільки текст вакансії + ключові слова навичок, без PII). Local AI (LM Studio/Ollama) генерує CV та Cover Letter (отримує Master CV, PII залишається локально). Бюджет хмарного AI: ≤ $50/місяць. → ADR-0004
+
+5. **Per-board адаптери з єдиним контрактом** — кожен job board має власний адаптер з контрактом `search` / `fetch_details` / `health_check` / `normalize`. Новий борд = новий адаптер без змін у core. Rate limits, error handling та health status — per-adapter. → ADR-0005
 
 ## 5. Building block view
 
