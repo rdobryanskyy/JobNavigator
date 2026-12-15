@@ -288,7 +288,7 @@ The ADR files are in `docs/features/job-navigator/adr/NNNN-<title>.md`.
 **QG-2. Search latency**
 - **When:** Job Seeker шукає з фільтрами Search Profile
 - **Then:** p95 ≤ 5000 ms (пошук з кешу); генерація CV p95 ≤ 60 s (хмарний) / ≤ 120 s (локальний); AI-скоринг p95 ≤ 10 s (хмарний) / ≤ 30 s (локальний) (spec §6 NFR verbatim)
-- **How verify:** логування часу відповіді per endpoint, load test 50 запитів на локальному інстансі
+- **How verify:** логування часу відповіді per endpoint, load test на локальному інстансі
 
 **QG-3. Adapter reliability**
 - **When:** адаптери працюють за розкладом протягом тижня
@@ -332,7 +332,7 @@ The ADR files are in `docs/features/job-navigator/adr/NNNN-<title>.md`.
 | Master CV | Канонічний резюме-документ, який підтримує тільки Job Seeker. AI ніколи не редагує Master CV (ADR-0010) |
 | Tailored CV | Копія Master CV, адаптована AI для конкретної вакансії. Зберігає джерело кожного факту (ADR-0007) |
 | Cover Letter | Супровідний лист (Anschreiben), згенерований AI для конкретної вакансії |
-| Application | Пакет документів (Tailored CV + Cover Letter), підготовлений для однієї вакансії. Стани: Draft → Documents Ready → Approved → Applied + Withdrawn (ADR-0008) |
+| Application | Пакет документів (Tailored CV + Cover Letter + відповіді на питання), підготовлений для однієї вакансії. Стани: Draft → Documents Ready → Approved → Applied + Withdrawn (ADR-0008) |
 | Approval | Людська перевірка Application перед подачею. Автоматичне відправлення вимкнене |
 | Content Hash | SHA-хеш тексту вакансії для визначення дублікатів та відстеження змін (ADR-0006) |
 | AI Provider | Сервіс для обробки тексту: хмарний (Claude, ChatGPT, Gemini) для скорингу або локальний (LM Studio, Ollama) для генерації (ADR-0004) |

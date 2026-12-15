@@ -28,7 +28,6 @@ The system uses AI for three tasks: (1) job scoring/classification, (2) CV gener
 
 1. **Hybrid: cloud scoring + local generation** — cloud AI for scoring/classification, local AI for CV/Cover Letter generation.
 2. **All-local** — LM Studio/Ollama for all tasks.
-3. **All-cloud** — Claude/ChatGPT/Gemini for all tasks (PII crosses the boundary).
 
 ## Decision outcome
 
