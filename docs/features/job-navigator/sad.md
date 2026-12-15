@@ -108,6 +108,65 @@ C4Context
 
 ## 5. Building block view
 
+Система використовує **шарову архітектуру** (layered), бо upstream JobNavigator v3.1 вже слідує цьому стилю, і fork-and-extend (ADR-0003) означає збереження upstream-конвенцій.
+
+**Internal decomposition:**
+
+```
+backend/
+├── sources/              # Job Source Adapters (ADR-0005)
+│   ├── registry/         # Source Registry — config, enable/disable, health
+│   ├── arbeitsagentur/   # Adapter per board
+│   ├── indeed/
+│   ├── stepstone/
+│   └── ...               # 25+ adapters
+├── jobs/                 # Job domain — normalization, deduplication, scoring
+├── documents/            # CV & Cover Letter — Master CV, Tailored CV, generation
+├── applications/         # Application workflow — states, approval (spec AC-03)
+├── ai/                   # AI Provider abstraction — cloud + local (ADR-0004)
+├── search/               # Search Profile management
+└── common/               # Shared utilities
+
+frontend/                 # React 18 SPA (Vite) (ADR-0002)
+├── dashboard/            # Job listing + scoring
+├── sources/              # Source Registry UI
+├── documents/            # CV management UI
+├── applications/         # Approval workflow UI
+└── shared/               # Shared components
+```
+
+Worker та API спілкуються через спільну PostgreSQL базу. Worker читає розклад задач та записує результати scraping/scoring в ті самі таблиці, які API читає для dashboard. Немає окремої черги повідомлень — APScheduler керує розкладом.
+
+**C4 Container (L2):**
+
+```mermaid
+C4Container
+    title job-navigator — Containers
+
+    Person(jobseeker, "Job Seeker")
+
+    Container_Boundary(app, "JobNavigator DE") {
+        Container(spa, "Web Dashboard", "React 18, Vite", "Job listing, Source Registry, CV management, Approval workflow")
+        Container(api, "Backend API", "Python 3.12, FastAPI", "REST API — jobs, sources, documents, applications")
+        Container(worker, "Background Worker", "Python 3.12, APScheduler", "Scheduled scraping, AI scoring queue, deduplication")
+    }
+
+    ContainerDb(db, "PostgreSQL", "PostgreSQL 16", "Jobs, Sources, Applications, Master CV, Tailored CVs")
+
+    System_Ext(jobboards, "German Job Boards", "25+ external sources")
+    System_Ext(cloudai, "Cloud AI Provider", "Scoring, classification")
+    System_Ext(localai, "Local AI Provider", "CV/Cover Letter generation")
+
+    Rel(jobseeker, spa, "Uses", "HTTPS localhost")
+    Rel(spa, api, "Calls", "JSON/HTTPS")
+    Rel(api, db, "Reads/writes", "SQLAlchemy")
+    Rel(api, localai, "Generates documents", "HTTP API")
+    Rel(worker, db, "Reads/writes", "SQLAlchemy")
+    Rel(worker, jobboards, "Scrapes", "HTTP/HTML")
+    Rel(worker, cloudai, "Scores", "HTTPS API")
+    Rel(worker, localai, "Scores (fallback)", "HTTP API")
+```
+
 ## 6. Runtime view
 
 ## 7. Deployment view
