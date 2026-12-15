@@ -270,10 +270,32 @@ sequenceDiagram
 | 0003 | Fork and extend JobNavigator v3.1 | Accepted | §4 |
 | 0004 | Use hybrid AI with cloud scoring and local generation | Accepted | §4 |
 | 0005 | Use per-board adapters with uniform contract | Accepted | §4 |
+| 0006 | Use two-stage deduplication with Content Hash and fuzzy match | Accepted | §10 |
+| 0007 | Verify Tailored CV facts with automated source tracing | Accepted | §10 |
 
 The ADR files are in `docs/features/job-navigator/adr/NNNN-<title>.md`.
 
 ## 10. Quality requirements
+
+**QG-1. Factual accuracy**
+- **When:** AI генерує Tailored CV для вакансії
+- **Then:** 100% фактів мають джерело в Master CV (spec §6 NFR verbatim)
+- **How verify:** автоматична звірка (кожен факт у Tailored CV зв'язаний з секцією Master CV) + людська перевірка під час Approval. Факти без джерела позначаються. → ADR-0007
+
+**QG-2. Search latency**
+- **When:** Job Seeker шукає з фільтрами Search Profile
+- **Then:** p95 ≤ 5000 ms (пошук з кешу); генерація CV p95 ≤ 60 s (хмарний) / ≤ 120 s (локальний); AI-скоринг p95 ≤ 10 s (хмарний) / ≤ 30 s (локальний) (spec §6 NFR verbatim)
+- **How verify:** логування часу відповіді per endpoint, load test 50 запитів на локальному інстансі
+
+**QG-3. Adapter reliability**
+- **When:** адаптери працюють за розкладом протягом тижня
+- **Then:** ≥ 95% адаптерів працюють без помилок. Якщо адаптер падає нижче 95%, Source Registry показує попередження (spec §6 NFR verbatim)
+- **How verify:** health check dashboard, тижнева метрика success-rate per adapter, alerting на послідовні помилки
+
+**QG-4. Deduplication accuracy**
+- **When:** система отримує вакансію з нового Job Source
+- **Then:** ≥ 90% дублікатів розпізнано (spec §6 NFR verbatim). Два етапи: (1) точний збіг за Content Hash; (2) нечіткий збіг за нормалізованою назвою компанії та назвою посади (≥80% подібності) (spec AC-09 verbatim)
+- **How verify:** ручна перевірка вибірки з 100 вакансій. → ADR-0006
 
 ## 11. Risks and technical debt
 
