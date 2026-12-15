@@ -15,9 +15,82 @@ target_surfaces: []
 
 ## 1. Introduction and goals
 
+**Intent.** Система агрегує IT-вакансії з 25+ німецьких job-бордів в єдиний dashboard, генерує адаптовані CV та супровідні листи (німецькою та англійською), і забезпечує людське схвалення перед кожною подачею заявки. Це форк та розширення open-source платформи JobNavigator v3.1 (Python/FastAPI + React), розрахований на одного Job Seeker.
+
+**Top-3 quality goals (1-liners; full scenarios in §10):**
+
+1. **Factual accuracy** — 100% фактів у Tailored CV мають джерело в Master CV
+2. **Search latency** — пошук вакансій з кешу ≤ 5000 ms p95; генерація CV ≤ 60 s (хмарний) / ≤ 120 s (локальний) p95
+3. **Adapter reliability** — ≥ 95% адаптерів працюють без помилок протягом тижня
+
+**Stakeholders.**
+
+| Role | Interest | Sign-off? |
+|---|---|---|
+| Job Seeker | Єдиний користувач. Шукає IT-вакансії, переглядає та схвалює заявки, підтримує Master CV | No |
+| Tech Lead | Затвердження SAD | Yes |
+
 ## 2. Constraints
 
+**Technical.**
+- Python 3.12, FastAPI (upstream JobNavigator v3.1)
+- SQLAlchemy ORM
+- PostgreSQL 16
+- React 18, Vite (frontend)
+- Playwright (browser automation for scraping)
+- Docker Compose (local deployment)
+- LM Studio / Ollama (локальні LLM) + Claude / ChatGPT / Gemini (хмарні AI)
+
+**Organisational.**
+- Team: one developer (Job Seeker)
+- Deadline: MVP ASAP — IT-ринок має цикли найму 2–4 тижні
+- Effort: без обмежень по годинах, але мінімізувати час до першої робочої версії
+
+**Conventions.**
+- Upstream JobNavigator v3.1 conventions (аудит під час Stage 0)
+- Adapter contract: `search` / `fetch_details` / `health_check` / `normalize`
+- Master CV є read-only для всіх автоматизованих процесів (spec AC-06)
+
+**Regulatory / external.**
+- Data classification: confidential (PII — ім'я, адреса, телефон, досвід)
+- Персональні дані залишаються локально (localhost only, spec §6.1)
+- API keys в змінних середовища, `.env` не потрапляє в git
+- German DIN 5008 формат для Lebenslauf (spec §8 OQ, default: так)
+
 ## 3. Context and scope
+
+Job Seeker — IT-фахівець рівня Technical Lead / Solution Architect, який шукає роботу в Німеччині. Система збирає вакансії з 25+ німецьких job-бордів через адаптери, оцінює їх за допомогою AI, генерує адаптовані CV та супровідні листи, і контролює заявки через обов'язкове людське схвалення.
+
+<!-- brownfield: N/A — greenfield repo -->
+
+**External systems (in / out):**
+
+| Actor / system | Type | Interaction |
+|---|---|---|
+| Job Seeker | Person | Шукає вакансії, переглядає та схвалює заявки, підтримує Master CV |
+| German Job Boards (25+) | System (external) | HTTP/HTML scraping або API — система збирає вакансії |
+| Cloud AI Provider | System (external) | HTTPS API — скоринг вакансій та класифікація |
+| Local AI Provider | System (external) | HTTP API — генерація CV, Cover Letter, скоринг (fallback) |
+
+**C4 Context (L1):**
+
+```mermaid
+C4Context
+    title job-navigator — System Context
+
+    Person(jobseeker, "Job Seeker", "IT-фахівець, шукає роботу в Німеччині")
+
+    System(jobnavigator, "JobNavigator DE", "Агрегує вакансії, оцінює AI, генерує документи, контролює заявки")
+
+    System_Ext(jobboards, "German Job Boards (25+)", "Arbeitsagentur, Indeed, StepStone, Jobware та інші")
+    System_Ext(cloudai, "Cloud AI Provider", "Claude, ChatGPT, Gemini — скоринг та класифікація")
+    System_Ext(localai, "Local AI Provider", "LM Studio, Ollama — генерація CV та Cover Letter")
+
+    Rel(jobseeker, jobnavigator, "Шукає вакансії, схвалює заявки", "HTTPS localhost")
+    Rel(jobnavigator, jobboards, "Збирає вакансії", "HTTP/HTML")
+    Rel(jobnavigator, cloudai, "Скоринг та класифікація", "HTTPS API")
+    Rel(jobnavigator, localai, "Генерація CV та Cover Letter", "HTTP API")
+```
 
 ## 4. Solution strategy
 
