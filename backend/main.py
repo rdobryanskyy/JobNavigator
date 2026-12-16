@@ -1130,6 +1130,8 @@ async def trigger_backfill_descriptions():
                         apply_salary_to_job(job)
                         from backend.analyzer.work_arrangement import apply_arrangement_to_job
                         apply_arrangement_to_job(job)
+                        from backend.analyzer.language_extractor import apply_languages_to_job
+                        apply_languages_to_job(job)
                         count += 1
                         db.commit()
                         logger.info(f"Backfilled description for '{job.title}' ({len(desc)} chars)")

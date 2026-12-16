@@ -379,6 +379,9 @@ class Job(AccountScoped, Base):
     cached_page_text = deferred(Column(Text, nullable=True))
     page_cached_at = Column(DateTime(timezone=True), nullable=True)
     cache_error = Column(Text, nullable=True)
+    # Language requirements extracted from the job description (language_extractor.py).
+    # JSON dict: {"de": "B2", "en": "C1"} — ISO 639-1 code to CEFR level.
+    lang_requirements = Column(JSON, nullable=True)
     seen = Column(Boolean, default=False)
     saved = Column(Boolean, default=False)
     status = Column(String, default="new")  # new | saved | applied | skip | ignored | duplicate

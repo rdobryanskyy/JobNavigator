@@ -381,6 +381,28 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
     settings_db = db or SessionLocal()
     try:
         rubric = get_setting(settings_db, "scoring_rubric") or ""
+        # Append the user's language levels to the rubric so the LLM can
+        # penalize jobs that need a higher level than the candidate has.
+        _user_langs_raw = get_setting(settings_db, "user_languages") or ""
+        if _user_langs_raw.strip():
+            try:
+                import json as _json
+                _user_langs = _json.loads(_user_langs_raw)
+                if isinstance(_user_langs, dict) and _user_langs:
+                    _lang_lines = ", ".join(
+                        f"{code.upper()}: {level}" for code, level in _user_langs.items()
+                    )
+                    rubric += (
+                        "\n\nLANGUAGE FIT: The candidate's language levels are: "
+                        + _lang_lines + ". "
+                        "If the job description asks for a language at a CEFR level "
+                        "above the candidate's level, reduce the total score by 5-15 points "
+                        "per language gap (e.g. job wants German C1 but candidate has B1 = "
+                        "two-level gap = -10 to -15). "
+                        "If all language requirements are met, do not change the score."
+                    )
+            except Exception:
+                pass  # bad JSON in the setting — skip the language penalty
         schema_key = "scoring_output_full" if depth == "full" else "scoring_output_light"
         output_schema = get_setting(settings_db, schema_key) or ""
         # Scoring can override the Primary model (empty = use Primary); the Fallback

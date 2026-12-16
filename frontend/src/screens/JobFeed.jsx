@@ -110,7 +110,9 @@ const everyText = (min) => {
   if (!h) return part(r, 'minute')
   return r ? `${part(h, 'hour')} ${part(r, 'minute')}` : part(h, 'hour')
 }
-const DEFAULTS = { status: ['new'], company: [], source: [], h1b_verdict: [], location: [], arrangement: [], link_kind: [], open_state: [], min_score: '', min_salary: '', max_salary: '' }
+const DEFAULTS = { status: ['new'], company: [], source: [], h1b_verdict: [], location: [], arrangement: [], link_kind: [], open_state: [], min_score: '', min_salary: '', max_salary: '', lang_match: '' }
+const LANG_LABELS = { de: 'German', en: 'English', fr: 'French', es: 'Spanish', it: 'Italian', nl: 'Dutch', pt: 'Portuguese', pl: 'Polish', cs: 'Czech', ru: 'Russian', tr: 'Turkish', uk: 'Ukrainian', ar: 'Arabic', zh: 'Chinese', ja: 'Japanese', ko: 'Korean', sv: 'Swedish', da: 'Danish', no: 'Norwegian', fi: 'Finnish', hu: 'Hungarian', ro: 'Romanian', hr: 'Croatian', sr: 'Serbian', sk: 'Slovak', sl: 'Slovenian', bg: 'Bulgarian', el: 'Greek' }
+const langLabel = (code) => LANG_LABELS[code] || code.toUpperCase()
 
 // small dropdown shell (trigger pill + panel + backdrop). Flips to right-align
 // when the panel would overflow the viewport's right edge.
@@ -258,6 +260,7 @@ export default function V2JobFeed() {
   const [openCounts, setOpenCounts] = useState({})        // {open, closed}: the Posting menu (still_open.py)
   const [linkKindCounts, setLinkKindCounts] = useState({})   // {direct|board|easy_apply: n}, own filter lifted
   const [statusCounts, setStatusCounts] = useState({})   // {status: n} — counted with the Status filter itself lifted
+  const [langMatchCounts, setLangMatchCounts] = useState({})   // {match: n, gap: n} — language level match
   const [facetsOk, setFacetsOk] = useState(false)        // the facets answered at least once (T7-08)
   const [scrapeEvery, setScrapeEvery] = useState(null)   // scrape_interval_minutes, for the never-scraped empty state
   const [scoreBands, setScoreBands] = useState({})       // {"70": n, …} — what each Score preset would leave
@@ -333,6 +336,8 @@ export default function V2JobFeed() {
     if (filters.min_score !== '') p.min_score = filters.min_score
     if (filters.min_salary) p.min_salary = Number(filters.min_salary) * 1000
     if (filters.max_salary) p.max_salary = Number(filters.max_salary) * 1000
+    if (filters.lang_match === 'match') p.lang_match = true
+    else if (filters.lang_match === 'gap') p.lang_match = false
     if (dSearch) p.title_search = dSearch
     if (searchId) p.search_id = searchId
     return p
@@ -359,6 +364,7 @@ export default function V2JobFeed() {
     setOpenCounts(Object.fromEntries(named(data.open_states).map((x) => [x.name, x.count])))
     setFacetsOk(true)
     setScoreBands(Object.fromEntries(named(data.score_bands).map((x) => [x.name, x.count])))
+    setLangMatchCounts(Object.fromEntries(named(data.lang_match || []).map((x) => [x.name, x.count])))
   }).catch(() => { /* silent: the filter menus; the list itself shows its own error state */ }), [])
   // The screen-level facets settle as one, so the header doesn't flash "0 open roles" before each answers.
   const { ready: facetsReady } = useSettled([
@@ -1188,6 +1194,11 @@ export default function V2JobFeed() {
         <Drop label={`H-1B${filters.h1b_verdict.length ? ` · ${filters.h1b_verdict.length}` : ''}`} active={filters.h1b_verdict.length > 0} onClear={() => setF({ h1b_verdict: [] })} open={menu === 'h1b'} onToggle={() => setMenu(menu === 'h1b' ? null : 'h1b')} width={196}>
           {['likely', 'possible', 'unlikely', 'unknown'].filter((v) => facetVerdicts.includes(v)).map((v) => <Check key={v} on={filters.h1b_verdict.includes(v)} label={H1B[v].label.replace('H-1B ', '')} count={facetVerdictCounts[v]} onClick={() => togF('h1b_verdict', v)} />)}
         </Drop>
+        <Drop label={filters.lang_match === 'match' ? 'Lang: Match' : filters.lang_match === 'gap' ? 'Lang: Gap' : 'Language'} active={filters.lang_match !== ''} onClear={() => setF({ lang_match: '' })} open={menu === 'lang'} onToggle={() => setMenu(menu === 'lang' ? null : 'lang')} width={214}>
+          <Check on={filters.lang_match === 'match'} label="My levels match" count={langMatchCounts.match} onClick={() => setF({ lang_match: filters.lang_match === 'match' ? '' : 'match' })} />
+          <Check on={filters.lang_match === 'gap'} label="Language gap" count={langMatchCounts.gap} onClick={() => setF({ lang_match: filters.lang_match === 'gap' ? '' : 'gap' })} />
+          <Helper size="xs" style={{ padding: '6px 8px 2px' }}>Based on your language levels in Settings</Helper>
+        </Drop>
         {/* whether the job reaches the employer's own site (linkKinds.js) */}
         <Drop label={`Link${filters.link_kind.length ? ` · ${filters.link_kind.length}` : ''}`} active={filters.link_kind.length > 0} onClear={() => setF({ link_kind: [] })} open={menu === 'link'} onToggle={() => setMenu(menu === 'link' ? null : 'link')} width={196}>
           {LINK_KINDS.map((k) => <Check key={k.key} on={filters.link_kind.includes(k.key)} label={k.label} count={k.kinds.reduce((n, kind) => n + (linkKindCounts[kind] ?? 0), 0)} onClick={() => togF('link_kind', k.key)} />)}
@@ -1409,6 +1420,14 @@ export default function V2JobFeed() {
                               <span style={{ flex: '0 0 auto', color: 'var(--line)' }}>·</span>
                             </React.Fragment>
                           ))}
+                          {j.lang_requirements && Object.keys(j.lang_requirements).length > 0 && (
+                            <>{Object.entries(j.lang_requirements).map(([code, level]) => (
+                              <React.Fragment key={code}>
+                                <span style={{ flex: '0 0 auto', letterSpacing: '.04em', color: 'var(--accent)' }} title={`${langLabel(code)} ${level} required`}>{langLabel(code).slice(0, 2)} {level}</span>
+                                <span style={{ flex: '0 0 auto', color: 'var(--line)' }}>·</span>
+                              </React.Fragment>
+                            ))}</>
+                          )}
                           {/* the verdict is the segment that gives way: it shrinks (flex-shrink 2, ahead of the salary) to an
                               ellipsis and then to nothing, so the age at the end always stays whole */}
                           {visa && j.h1b_verdict !== 'unknown' && <><span style={{ flex: '0 2 auto', minWidth: 0, letterSpacing: '.04em', color: visa.c, overflow: 'hidden', textOverflow: 'ellipsis' }} title={visa.label}>{visa.label}</span><span style={{ flex: '0 0 auto', color: 'var(--line)' }}>·</span></>}

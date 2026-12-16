@@ -11,6 +11,7 @@ from backend.scraper._shared.dedup import make_external_id, make_content_hash, m
 from backend.analyzer.salary_extractor import apply_salary_to_job
 from backend.analyzer.work_arrangement import apply_arrangement_to_job
 from backend.analyzer.location import apply_location_to_job
+from backend.analyzer.language_extractor import apply_languages_to_job
 from backend.job_monitor import launch_background, JobAlreadyRunningError
 # LinkedIn extension enrichment — see sources/linkedin_extension.py
 from backend.scraper._shared.link_kinds import job_link
@@ -119,6 +120,7 @@ def list_jobs(
     title_search: Optional[str] = None,
     min_salary: Optional[int] = None,
     max_salary: Optional[int] = None,
+    lang_match: Optional[bool] = None,
     sort_by: Optional[str] = Query("date", pattern="^(date|score|salary|company)$"),
     # ge=0: without a lower bound a negative limit reaches Postgres as LIMIT -5,
     # which is a DataError the id handler then reports as a 500 (R4-T1-07).
@@ -182,6 +184,8 @@ def list_jobs(
         q = q.filter(or_(named, Job.apply_ats.is_(None)) if "none" in vals else named)
     if needs_account is not None:
         q = q.filter(Job.needs_account.is_(needs_account))
+    if lang_match is not None:
+        q = _lang_match_filter(q, lang_match, db)
 
     total = q.count()
 
@@ -349,6 +353,91 @@ def _link_kind_clause(link_kind):
     """`direct`, `board`, `easy_apply` (comma list) as a filter, or None (scraper/_shared/link_kinds.py)."""
     vals = [v.strip() for v in (link_kind or "").split(",") if v.strip()]
     return Job.link_kind.in_(vals) if vals else None
+
+
+def _lang_match_counts(db, base_filters):
+    """Count jobs that match / do not match the user's language levels."""
+    import json
+    from backend.accounts.settings import get_setting
+    from backend.analyzer.language_extractor import cefr_rank
+
+    raw = get_setting(db, "user_languages") or ""
+    try:
+        user_langs = json.loads(raw)
+    except Exception:
+        return [{"name": "match", "count": 0}, {"name": "gap", "count": 0}]
+    if not isinstance(user_langs, dict) or not user_langs:
+        return [{"name": "match", "count": 0}, {"name": "gap", "count": 0}]
+
+    q = _apply_common_filters(db.query(Job.id, Job.lang_requirements), **base_filters)
+    rows = q.filter(Job.lang_requirements.isnot(None)).all()
+
+    match_count = 0
+    gap_count = 0
+    for _, reqs in rows:
+        if not isinstance(reqs, dict):
+            continue
+        has_gap = False
+        for lang, required in reqs.items():
+            user_level = user_langs.get(lang, "A0")
+            user_rank = cefr_rank(user_level) if user_level != "A0" else -1
+            if user_rank < cefr_rank(required):
+                has_gap = True
+                break
+        if has_gap:
+            gap_count += 1
+        else:
+            match_count += 1
+
+    return [{"name": "match", "count": match_count}, {"name": "gap", "count": gap_count}]
+
+
+def _lang_match_filter(q, lang_match, db):
+    """Filter jobs by language level match against user_languages setting.
+
+    lang_match=True  keeps jobs where every language requirement is met (or no requirements).
+    lang_match=False keeps jobs where at least one language requirement is NOT met.
+    """
+    import json
+    from backend.accounts.settings import get_setting
+    from backend.analyzer.language_extractor import cefr_rank
+
+    raw = get_setting(db, "user_languages") or ""
+    try:
+        user_langs = json.loads(raw)
+    except Exception:
+        return q  # bad setting — do not filter
+    if not isinstance(user_langs, dict) or not user_langs:
+        return q
+
+    # Load all job ids with lang_requirements and check in Python.
+    # This avoids complex JSON queries across SQLite and PostgreSQL.
+    rows = q.with_entities(Job.id, Job.lang_requirements).filter(
+        Job.lang_requirements.isnot(None),
+    ).all()
+
+    unmet_ids = set()
+    for job_id, reqs in rows:
+        if not isinstance(reqs, dict):
+            continue
+        for lang, required in reqs.items():
+            user_level = user_langs.get(lang, "A0")
+            user_rank = cefr_rank(user_level) if user_level != "A0" else -1
+            if user_rank < cefr_rank(required):
+                unmet_ids.add(job_id)
+                break
+
+    if lang_match:
+        # Keep jobs where requirements are met or no requirements exist
+        if unmet_ids:
+            q = q.filter(~Job.id.in_(unmet_ids))
+    else:
+        # Keep only jobs with unmet language requirements
+        if unmet_ids:
+            q = q.filter(Job.id.in_(unmet_ids))
+        else:
+            q = q.filter(False)  # no jobs have unmet requirements
+    return q
 
 
 def _apply_common_filters(q, status=None, company=None, source=None, h1b_verdict=None,
@@ -746,6 +835,9 @@ def job_facets(
         score_bands.append({"name": str(n),
                             "count": int(q.filter(Job.best_cv_score >= float(n)).scalar() or 0)})
 
+    # language match counts — how many jobs the user's levels cover
+    lang_counts = _lang_match_counts(db, base)
+
     return {
         "companies": companies,
         "sources": sources,
@@ -757,6 +849,7 @@ def job_facets(
         "open_states": _open_state_counts(),
         "link_kinds": [{"name": n, "count": c}
                        for n, c in _pad(_counts(Job.link_kind, "link_kind"), _picked(link_kind))],
+        "lang_match": lang_counts,
     }
 
 
@@ -822,6 +915,7 @@ async def save_from_extension(body: dict, db: Session = Depends(get_db)):
             apply_salary_to_job(existing, (_hd or {}).get("median_salary"))
             apply_arrangement_to_job(existing)
             apply_location_to_job(existing)
+            apply_languages_to_job(existing)
         db.commit()
         # The text can prove the row a copy (posting_links.link_described_jobs): answer with
         # the posting the feed keeps, as _known_posting does for a copy found by its link.
@@ -893,6 +987,7 @@ async def save_from_extension(body: dict, db: Session = Depends(get_db)):
         apply_salary_to_job(job, getattr(job, "_h1b_median", None))
     apply_arrangement_to_job(job)
     apply_location_to_job(job)
+    apply_languages_to_job(job)
 
     # Skip flagged jobs OR jobs that hit the search-filter set.
     if filter_reject_reason:
@@ -996,6 +1091,7 @@ def create_manual_job(body: dict, background_tasks: BackgroundTasks, db: Session
     # location can say anything; the background fetch below covers the rest.
     apply_arrangement_to_job(job)
     apply_location_to_job(job)
+    apply_languages_to_job(job)
     db.add(job)
     db.commit()
     db.refresh(job)
@@ -1443,6 +1539,7 @@ def _job_to_dict(j: Job, tailored_resume_id=None, in_flight: list[str] | None = 
         "best_cv": best_cv,
         "scoring_report": _normalize_report(report, best_cv),
         "best_score": best_score,
+        "lang_requirements": j.lang_requirements,
         "has_cached_page": bool(j.has_cached_page),
         "page_cached_at": j.page_cached_at.isoformat() if j.page_cached_at else None,
         "seen": j.seen,

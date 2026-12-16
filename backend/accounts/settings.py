@@ -73,7 +73,8 @@ _SECTIONS = [
     ("llm_local", "Local model servers", OWNER_ONLY, INHERIT, ["models"], ["lmstudio_base_url", "ollama_base_url"]),
     ("scoring", "Scoring behavior", POLICY, INHERIT, ["scoring"], [
         "scoring_default_depth", "on_save_action", "prompt_caching_enabled",
-        "scoring_rubric", "scoring_output_light", "scoring_output_full"]),
+        "scoring_rubric", "scoring_output_light", "scoring_output_full",
+        "user_languages"]),
     # A résumé id belongs to one account: never inherited (MT-4 leftover).
     ("default_resume", "Default résumé", OWN_ALWAYS, OWN, ["scoring"], ["default_resume_id"]),
     # Process-wide semaphores: one value for the install.
