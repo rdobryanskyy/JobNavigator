@@ -24,3 +24,4 @@
 | Approval | Людська перевірка Application перед подачею. Автоматичне відправлення вимкнене. |
 | Content Hash | SHA-хеш тексту вакансії для визначення дублікатів та відстеження змін. |
 | AI Provider | Сервіс для обробки тексту: хмарний (Claude, ChatGPT, Gemini) або локальний (LM Studio, Ollama). |
+| Browser Autofill | Chrome-розширення, яке заповнює форми на зовнішніх job-board сайтах даними зі схваленої Application. Не є частиною MVP. |

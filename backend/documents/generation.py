@@ -107,6 +107,28 @@ class DocumentGenerationService:
             stale_warning=stale_warning,
         )
 
+    def generate_cover_letter(
+        self,
+        *,
+        job: dict,
+        language: str,
+        master_cv: dict,
+    ) -> str:
+        """Generate a Cover Letter from the Master CV and job description (AC-02, ADR-0009)."""
+        master_content = master_cv.get("content") or ""
+        prompt = (
+            f"You are a professional cover letter writer. Using ONLY the information in the "
+            f"Master CV provided, write a tailored cover letter in {language} for the following job.\n\n"
+            f"Job title: {job.get('title')}\n"
+            f"Company: {job.get('company_name')}\n"
+            f"Description: {(job.get('description') or '')[:1000]}\n\n"
+            f"Master CV:\n{master_content}\n\n"
+            f"Output only the cover letter text. Do not add information not in the Master CV."
+        )
+        return self._ai.generate_document(
+            prompt=prompt, context={"master_cv": master_content, "job": job}
+        )
+
 
 def _is_stale(last_updated: datetime.datetime | None) -> bool:
     """Return True when the job posting has not been seen for more than 7 days (AC-10)."""

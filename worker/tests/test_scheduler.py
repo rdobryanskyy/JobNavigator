@@ -103,7 +103,7 @@ class TestScoringQueue:
             scoring_status=ScoringStatus.SCORED,
         )
         self.queue.process_pending()
-        self.mock_ai.score_job.assert_called_once_with(SAMPLE_JOB)
+        self.mock_ai.score_job.assert_called_once_with(SAMPLE_JOB, {})
         self.mock_job_repo.update_score.assert_called_once()
 
     def test_process_pending_sets_unavailable_when_ai_fails(self):

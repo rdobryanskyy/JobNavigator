@@ -18,6 +18,7 @@ SAMPLE_APPLICATION = {
     "job_id": 10,
     "status": "draft",
     "notes": None,
+    "stale_job_acknowledged": False,
     "submitted_at": None,
     "created_at": "2026-12-16T12:00:00+00:00",
     "updated_at": "2026-12-16T12:00:00+00:00",
@@ -62,7 +63,10 @@ class TestCreateApplication:
         response = tc.post("/api/applications", json={"job_id": 10})
         assert response.status_code == 409  # AC-08
         data = response.json()
-        assert "existing_id" in data["detail"] or "5" in str(data)
+        # Error response now follows the OpenAPI Error schema (finding #10).
+        assert data["code"] == "application.duplicate"
+        assert "message" in data
+        assert data["details"]["existing_application_id"] == 5
 
     def test_create_application_missing_job_id_returns_422(self, client):
         tc, _ = client

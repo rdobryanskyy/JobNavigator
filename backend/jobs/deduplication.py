@@ -50,9 +50,9 @@ class DeduplicationService:
     def __init__(
         self,
         job_repo: "JobRepository",
-        source_repo: "SourceRepository",
+        source_repo: "SourceRepository | None" = None,
         *,
-        source_id: int,
+        source_id: int | None = None,
         max_retries: int = 3,
         dead_letter_log: str = "/tmp/jobnavigator_dead_letter.log",
     ) -> None:

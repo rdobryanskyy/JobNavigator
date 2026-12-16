@@ -73,6 +73,13 @@ class DocumentRepository:
             raise MasterCVNotFoundError("No Master CV has been uploaded yet.")
         return _row_to_dict(row)
 
+    def list_master_cvs(self) -> list[dict]:
+        """Return all Master CV versions in descending order (latest first)."""
+        rows = self._conn.execute(
+            text("SELECT * FROM master_cvs ORDER BY id DESC")
+        ).fetchall()
+        return [_row_to_dict(r) for r in rows]
+
     # ------------------------------------------------------------------
     # Tailored CV (AC-02, AC-06)
     # ------------------------------------------------------------------

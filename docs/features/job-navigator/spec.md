@@ -3,6 +3,7 @@ status: approved
 owner: "Rostyslav Dobryanskyy"
 reviewers: ["Tech Lead"]
 updated_at: "2026-12-15"
+clarify_pass: true
 feature_size: "XL"
 ---
 
@@ -33,6 +34,7 @@ Baseline: description.md. Upstream JobNavigator v3.1 заявляє наявні
 - **Автоматична подача заявок** — кожна заявка проходить через ручну перевірку та ручне відправлення. Причина: помилка у заявці може зіпсувати репутацію.
 - **Побудова нової платформи з нуля** — ми робимо форк та розширюємо JobNavigator v3.1. Причина: upstream вже має базову інфраструктуру.
 - **Мобільний або хмарний деплоймент** — система працює локально на macOS через Docker Compose. Причина: персональні дані залишаються на машині.
+- **Browser Autofill у MVP** — Chrome-розширення для заповнення форм (US-06) не входить до MVP. Причина: потребує окремого релізного циклу та Chrome Web Store review.
 
 ## 4. User stories
 
@@ -96,12 +98,14 @@ Baseline: description.md. Upstream JobNavigator v3.1 заявляє наявні
 ### AC-02 (US-04) — happy path
 **Given** Job Seeker обрав вакансію та має завантажений Master CV
 **When** Job Seeker запитує генерацію документів для цієї вакансії
-**Then** система створює Tailored CV та Cover Letter мовою вакансії, і кожен факт у Tailored CV має джерело в Master CV
+**Then** система автоматично визначає мову вакансії, створює Tailored CV та Cover Letter цією мовою, і кожен факт у Tailored CV має джерело в Master CV. Job Seeker може змінити мову документів перед генерацією. Для двомовних вакансій система за замовчуванням обирає німецьку
 
 ### AC-03 (US-05) — happy path
 **Given** Job Seeker має підготовлену Application зі статусом "Documents Ready"
 **When** Job Seeker переглядає документи та натискає "Approve"
 **Then** система позначає Application як "Approved" і робить її доступною для Browser Autofill
+
+Application має такі статуси: Draft → Documents Ready → Approved → Applied. Job Seeker може перевести Application у Withdrawn з будь-якого статусу, крім Applied
 
 ### AC-04 (US-01) — error
 **Given** Job Seeker додає новий Job Source
@@ -130,8 +134,8 @@ Baseline: description.md. Upstream JobNavigator v3.1 заявляє наявні
 
 ### AC-09 (US-09) — domain invariant
 **Given** система отримує вакансію з нового Job Source
-**When** вакансія вже існує в базі від іншого джерела (збіг за URL, компанією та назвою)
-**Then** система об'єднує записи в один Job із переліком усіх джерел, а не створює дублікат
+**When** вакансія вже існує в базі від іншого джерела
+**Then** система об'єднує записи в один Job із переліком усіх джерел, а не створює дублікат. Дедуплікація працює у два етапи: 1) точний збіг за Content Hash; 2) якщо Content Hash не збігається — нечіткий збіг за нормалізованою назвою компанії та назвою посади (≥80% подібності). URL не є обов'язковим критерієм, бо різні джерела мають різні URL
 
 ### AC-10 (US-04) — cross-context
 **Given** Job Seeker обрав вакансію для генерації документів
@@ -148,6 +152,16 @@ Baseline: description.md. Upstream JobNavigator v3.1 заявляє наявні
 **When** один або більше адаптерів мали помилки під час останнього запуску
 **Then** система показує статус кожного адаптера (працює / помилка / обмежений) з часом останнього успішного запуску та описом помилки
 
+### AC-13 (US-01) — happy path
+**Given** Job Seeker відкриває Source Registry
+**When** Job Seeker додає, редагує, вмикає або вимикає Job Source з валідною конфігурацією
+**Then** система зберігає зміни та Source Registry показує оновлений статус Job Source
+
+### AC-14 (US-08) — happy path
+**Given** Job Seeker відкриває секцію Master CV
+**When** Job Seeker завантажує або редагує Master CV
+**Then** система зберігає нову версію та показує підтвердження
+
 ## 6. Non-functional requirements
 
 | Aspect | Target | Measurement |
@@ -157,7 +171,7 @@ Baseline: description.md. Upstream JobNavigator v3.1 заявляє наявні
 | Latency p95 — AI-скоринг одної вакансії | ≤ 10 s (хмарний) / ≤ 30 s (локальний) | Час обробки в черзі скорингу |
 | Deduplication accuracy | ≥ 90% дублікатів розпізнано | Ручна перевірка вибірки з 100 вакансій |
 | Factual accuracy — Tailored CV | 100% фактів мають джерело в Master CV | Автоматична звірка + людська перевірка при Approval |
-| Adapter uptime | ≥ 95% адаптерів працюють без помилок протягом тижня | Health check dashboard |
+| Adapter uptime | ≥ 95% адаптерів працюють без помилок протягом тижня. Якщо адаптер падає нижче 95%, система показує попередження у Source Registry | Health check dashboard |
 | Cloud AI budget | ≤ $50 / місяць | Моніторинг витрат API providers |
 
 ## 6.1 Security / privacy
@@ -170,19 +184,20 @@ Baseline: description.md. Upstream JobNavigator v3.1 заявляє наявні
   - Витік персональних даних через хмарний AI: Job Seeker контролює, які дані надсилаються хмарному провайдеру; конфігурація визначає межі.
   - API-ключі у коді: ключі зберігаються в змінних середовища, .env не потрапляє в git.
   - Scraper IP-бан: rate limits та backoff на кожному адаптері; якщо сайт блокує — адаптер повідомляє, а не обходить захист.
+- **Data boundary (cloud AI):** до хмарного AI Provider надсилаються тільки тексти вакансій та ключові слова навичок. Вміст Master CV залишається на локальній машині. Генерація CV та Cover Letter працює на локальному LLM.
 - **Security review:** Required — система обробляє confidential PII та надсилає дані зовнішнім AI-провайдерам.
 
 ## 7. Metrics / KPIs
 
 - **Job Source підключено** — baseline: 0, target: ≥ 5 ключових (Arbeitsagentur, Indeed, StepStone, Jobware, Monster) протягом 4 тижнів; ≥ 25 протягом 3 місяців.
-- **Вакансій знайдено на тиждень** — baseline: 0, target: ≥ 200 релевантних IT-вакансій на тиждень (після підключення 5+ джерел).
+- **Вакансій знайдено на тиждень** — baseline: 0, target: ≥ 200 релевантних IT-вакансій на тиждень (після підключення 5+ джерел). "Релевантні" = вакансії, які відповідають хоча б одному активному Search Profile.
 - **Applications підготовлено на тиждень** — baseline: 0, target: ≥ 10 на тиждень протягом 6 тижнів після MVP (з Tailored CV + Cover Letter).
-- **Factual accuracy — Tailored CV** — baseline: 0%, target: 100% від першої генерації (жоден галюцінований факт не проходить через Approval).
+- **Factual accuracy — Tailored CV** — baseline: 0%, target: 100% після Approval. Система позначає факти без джерела у Master CV під час генерації. Job Seeker виправляє позначені факти під час Approval. Жоден галюцінований факт не проходить через Approval.
 - **Час від вакансії до готової Application** — baseline: 2–4 години (вручну), target: ≤ 15 хвилин протягом 6 тижнів після MVP (з AI-генерацією + людською перевіркою).
 
 ## 8. Open questions
 
-- [ ] Які функції upstream JobNavigator v3.1 реально працюють? Default now: всі заявлені функції працюють (оптимістичний baseline). — owner: Job Seeker, due: before sdd:design (Stage 0 audit)
+- [ ] Які функції upstream JobNavigator v3.1 реально працюють? Default now: всі заявлені функції працюють (оптимістичний baseline). Fallback: якщо Stage 0 аудит показує, що форк не є життєздатним, переглянути підхід перед design. — owner: Job Seeker, due: before sdd:design (Stage 0 audit)
 - [ ] Який місячний бюджет на хмарний AI? Default now: $50/місяць. — owner: Job Seeker, due: before sdd:tasks
 - [ ] Які локальні LLM-моделі використовувати для класифікації та скорингу? Default now: визначити під час Stage 0 тестування. — owner: Job Seeker, due: before sdd:implement
 - [ ] Чи потрібен German DIN 5008 формат для Lebenslauf? Default now: так, стандартний німецький формат. — owner: Job Seeker, due: before sdd:design

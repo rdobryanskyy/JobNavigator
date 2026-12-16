@@ -1,0 +1,297 @@
+{
+  "slug": "job-navigator",
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Fork upstream JobNavigator v3.1; run Stage 0 audit; establish Docker Compose skeleton",
+      "layer": "wiring",
+      "deps": [],
+      "acs": [],
+      "dod": "Docker Compose starts all four containers; Stage 0 audit findings are recorded in docs/features/job-navigator/_audit/; .env.example documents every required variable",
+      "files_hint": ["docker-compose.yml", ".env.example", "backend/", "frontend/", "docs/features/job-navigator/_audit/"]
+    },
+    {
+      "id": "T2",
+      "title": "Promote staged migrations 01-03 to Alembic; verify up and down (sources and jobs tables)",
+      "layer": "migration",
+      "deps": ["T1"],
+      "acs": ["AC-04", "AC-09", "AC-12", "AC-13"],
+      "dod": "alembic upgrade head and alembic downgrade base succeed cleanly for migrations 01-03; schema matches data-model.md sections job_sources, jobs, and job_source_jobs with all indexes",
+      "files_hint": [
+        "docs/features/job-navigator/migrations/01_create_job_sources.up.sql",
+        "docs/features/job-navigator/migrations/01_create_job_sources.down.sql",
+        "docs/features/job-navigator/migrations/02_create_jobs.up.sql",
+        "docs/features/job-navigator/migrations/02_create_jobs.down.sql",
+        "docs/features/job-navigator/migrations/03_create_job_source_jobs.up.sql",
+        "docs/features/job-navigator/migrations/03_create_job_source_jobs.down.sql",
+        "backend/alembic/"
+      ]
+    },
+    {
+      "id": "T3",
+      "title": "Promote staged migrations 04-08 to Alembic; verify up and down (profiles, CVs, applications)",
+      "layer": "migration",
+      "deps": ["T2"],
+      "acs": ["AC-02", "AC-03", "AC-05", "AC-06", "AC-14"],
+      "dod": "alembic upgrade head and alembic downgrade base succeed for migrations 04-08; schema matches data-model.md sections search_profiles, master_cvs, applications, tailored_cvs, and cover_letters with all indexes and partial UNIQUE on applications",
+      "files_hint": [
+        "docs/features/job-navigator/migrations/04_create_search_profiles.up.sql",
+        "docs/features/job-navigator/migrations/04_create_search_profiles.down.sql",
+        "docs/features/job-navigator/migrations/05_create_master_cvs.up.sql",
+        "docs/features/job-navigator/migrations/05_create_master_cvs.down.sql",
+        "docs/features/job-navigator/migrations/06_create_applications.up.sql",
+        "docs/features/job-navigator/migrations/06_create_applications.down.sql",
+        "docs/features/job-navigator/migrations/07_create_tailored_cvs.up.sql",
+        "docs/features/job-navigator/migrations/07_create_tailored_cvs.down.sql",
+        "docs/features/job-navigator/migrations/08_create_cover_letters.up.sql",
+        "docs/features/job-navigator/migrations/08_create_cover_letters.down.sql",
+        "backend/alembic/"
+      ]
+    },
+    {
+      "id": "T4",
+      "title": "Implement Job domain: normalization, content hash, and scoring_status invariants",
+      "layer": "domain",
+      "deps": ["T1"],
+      "acs": ["AC-09", "AC-11"],
+      "dod": "unit tests pass for: normalize_title and normalize_company_name produce consistent output for the same input; compute_content_hash returns a stable SHA-256 for the same normalized text; ScoringStatus enum covers pending, scored, and unavailable",
+      "files_hint": ["backend/jobs/domain.py", "backend/jobs/tests/test_domain.py"]
+    },
+    {
+      "id": "T5",
+      "title": "Implement Application five-state machine with transition guards",
+      "layer": "domain",
+      "deps": ["T1"],
+      "acs": ["AC-03", "AC-07", "AC-08"],
+      "dod": "unit tests pass for all allowed transitions (Draft to Documents Ready to Approved to Applied) and all blocked transitions (Withdrawn to any state; Applied duplicate guard); each blocked transition raises a domain exception with a reason",
+      "files_hint": ["backend/applications/domain.py", "backend/applications/tests/test_domain.py"]
+    },
+    {
+      "id": "T6",
+      "title": "Implement Source Registry repository: CRUD and health persistence",
+      "layer": "infra",
+      "deps": ["T2", "T4"],
+      "acs": ["AC-04", "AC-12", "AC-13"],
+      "dod": "integration tests pass for: create, read all, read one, update, enable, disable, and delete a job source; health_status, last_run_at, last_success_at, last_error, success_rate, and last_processed_hash are read and written correctly",
+      "files_hint": [
+        "backend/sources/registry/repository.py",
+        "backend/sources/registry/models.py",
+        "backend/sources/tests/test_repository.py"
+      ]
+    },
+    {
+      "id": "T7",
+      "title": "Implement Job repository: dedup lookups, search filter queries, and score update",
+      "layer": "infra",
+      "deps": ["T2", "T4"],
+      "acs": ["AC-01", "AC-08", "AC-09", "AC-11"],
+      "dod": "integration tests pass for: exact content_hash lookup returns the existing job; fuzzy dedup candidate query by normalized_company_name and normalized_title returns candidates; search with Search Profile filter values (title, skill, location, salary, language, level) returns filtered results sorted by ai_score; ai_score and scoring_status update works",
+      "files_hint": [
+        "backend/jobs/repository.py",
+        "backend/jobs/models.py",
+        "backend/jobs/tests/test_repository.py"
+      ]
+    },
+    {
+      "id": "T8",
+      "title": "Implement Application, Tailored CV, Cover Letter, and Master CV repositories",
+      "layer": "infra",
+      "deps": ["T3", "T5"],
+      "acs": ["AC-02", "AC-03", "AC-05", "AC-06", "AC-14"],
+      "dod": "integration tests pass for: insert new Master CV version and get current (latest by id); create Application in draft status; update Application status; insert Tailored CV with fact_sources and unverified_facts JSONB; insert Cover Letter; query existing Applied Application for a job",
+      "files_hint": [
+        "backend/applications/repository.py",
+        "backend/documents/repository.py",
+        "backend/documents/models.py",
+        "backend/applications/tests/test_repository.py",
+        "backend/documents/tests/test_repository.py"
+      ]
+    },
+    {
+      "id": "T9",
+      "title": "Implement adapter contract and Arbeitsagentur reference adapter with health recording",
+      "layer": "app",
+      "deps": ["T6"],
+      "acs": ["AC-04", "AC-12", "AC-13"],
+      "dod": "unit tests with HTML/API fixtures pass for: search() returns a list of normalized jobs; fetch_details() returns a full job record; health_check() returns working, error, or rate_limited; adapter errors are written to job_sources via the Source Registry repository after each run",
+      "files_hint": [
+        "backend/sources/adapters/base.py",
+        "backend/sources/adapters/arbeitsagentur/",
+        "backend/sources/registry/health.py",
+        "backend/sources/tests/test_arbeitsagentur.py"
+      ]
+    },
+    {
+      "id": "T10",
+      "title": "Implement two-stage deduplication service: content hash then fuzzy company and title match",
+      "layer": "app",
+      "deps": ["T7", "T9"],
+      "acs": ["AC-09"],
+      "dod": "unit tests pass for: exact Content Hash match merges the new source into the existing Job; fuzzy match at similarity >= 80% merges sources; no match inserts a new Job; after 3 store errors the job is logged to the dead-letter log and processing continues",
+      "files_hint": [
+        "backend/jobs/deduplication.py",
+        "backend/jobs/tests/test_deduplication.py"
+      ]
+    },
+    {
+      "id": "T11",
+      "title": "Implement AI Provider abstraction: cloud scoring, local generation, and graceful fallback",
+      "layer": "app",
+      "deps": ["T8", "T9"],
+      "acs": ["AC-11"],
+      "dod": "unit tests with mocked providers pass for: cloud provider scores a job and returns ai_score with explanation; local provider generates a document; when cloud provider is unavailable the service sets scoring_status=unavailable without raising; local provider is used as scoring fallback when cloud is down",
+      "files_hint": [
+        "backend/ai/provider.py",
+        "backend/ai/cloud.py",
+        "backend/ai/local.py",
+        "backend/ai/tests/test_provider.py"
+      ]
+    },
+    {
+      "id": "T12",
+      "title": "Implement document generation service: language detection, Tailored CV and Cover Letter, fact tracing, and Master CV read-only guard",
+      "layer": "app",
+      "deps": ["T8", "T11"],
+      "acs": ["AC-02", "AC-05", "AC-06", "AC-10"],
+      "dod": "unit tests pass for: generation is blocked and raises when Master CV is absent (AC-05); stale_warning is returned when last_updated_from_source is older than 7 days (AC-10); fact_sources JSON has an entry for every fact in the generated Tailored CV (AC-02); unverified_facts is non-empty when AI adds a fact not found in Master CV (AC-06); the Master CV repository write method is never called by this service (ADR-0010)",
+      "files_hint": [
+        "backend/documents/generation.py",
+        "backend/documents/language.py",
+        "backend/documents/fact_tracer.py",
+        "backend/documents/tests/test_generation.py"
+      ]
+    },
+    {
+      "id": "T13",
+      "title": "Implement application workflow service: creation, approval, and duplicate Applied guard",
+      "layer": "app",
+      "deps": ["T5", "T8"],
+      "acs": ["AC-03", "AC-07", "AC-08"],
+      "dod": "unit tests pass for: create returns a Draft Application; transition to Documents Ready is blocked without attached documents; Approve transitions status to Approved; creating a second Application for a job with status Applied raises a conflict error with the existing Application ID and submitted_at date; Withdraw succeeds from Draft, Documents Ready, and Approved only",
+      "files_hint": [
+        "backend/applications/service.py",
+        "backend/applications/tests/test_service.py"
+      ]
+    },
+    {
+      "id": "T14",
+      "title": "REST handlers — Source Registry: CRUD, enable/disable, and health status",
+      "layer": "ports",
+      "deps": ["T6", "T9"],
+      "acs": ["AC-04", "AC-12", "AC-13"],
+      "dod": "API tests pass for all source endpoints in contracts/openapi.yaml: POST /sources returns 400 for empty URL or unsupported adapter_type (AC-04); GET /sources returns health_status, last_success_at, and last_error per source (AC-12); PUT /sources/{id} and PATCH /sources/{id}/enable persist changes and return the updated source (AC-13)",
+      "files_hint": [
+        "backend/sources/registry/handlers.py",
+        "backend/sources/registry/schemas.py",
+        "backend/sources/tests/test_handlers.py"
+      ]
+    },
+    {
+      "id": "T15",
+      "title": "REST handlers — jobs search and Search Profile management",
+      "layer": "ports",
+      "deps": ["T7", "T10", "T11"],
+      "acs": ["AC-01", "AC-11"],
+      "dod": "API tests pass for: GET /jobs with Search Profile filter parameters returns sorted jobs with ai_score and ai_score_explanation (AC-01); response body includes scoring_unavailable: true when provider is down (AC-11); GET /search-profiles and POST /search-profiles create and return Search Profile correctly",
+      "files_hint": [
+        "backend/jobs/handlers.py",
+        "backend/search/handlers.py",
+        "backend/jobs/schemas.py",
+        "backend/jobs/tests/test_handlers.py"
+      ]
+    },
+    {
+      "id": "T16",
+      "title": "REST handlers — Master CV upload and document generation",
+      "layer": "ports",
+      "deps": ["T8", "T12"],
+      "acs": ["AC-02", "AC-05", "AC-06", "AC-10", "AC-14"],
+      "dod": "API tests pass for: POST /master-cv saves a new version and returns confirmation (AC-14); POST /applications/{id}/generate-documents returns 422 when Master CV is absent (AC-05); response includes stale_warning when last_updated_from_source is older than 7 days (AC-10); response body includes fact_sources and unverified_facts in the generated Tailored CV (AC-02, AC-06)",
+      "files_hint": [
+        "backend/documents/handlers.py",
+        "backend/documents/schemas.py",
+        "backend/documents/tests/test_handlers.py"
+      ]
+    },
+    {
+      "id": "T17",
+      "title": "REST handlers — Applications and approval workflow",
+      "layer": "ports",
+      "deps": ["T8", "T13"],
+      "acs": ["AC-03", "AC-07", "AC-08"],
+      "dod": "API tests pass for: POST /applications creates a Draft Application; POST /applications/{id}/approve transitions to Approved status; POST /applications returns 409 with the existing Application ID and submitted_at when an Applied Application already exists for the same job (AC-08); GET /applications returns the full application list sorted by status and date",
+      "files_hint": [
+        "backend/applications/handlers.py",
+        "backend/applications/schemas.py",
+        "backend/applications/tests/test_handlers.py"
+      ]
+    },
+    {
+      "id": "T18",
+      "title": "Background worker: APScheduler scraping schedule and AI scoring queue",
+      "layer": "app",
+      "deps": ["T9", "T10", "T11", "T6", "T7"],
+      "acs": ["AC-01", "AC-09", "AC-11", "AC-12"],
+      "dod": "worker process starts without error; enabled adapters run on their configured schedule; scraped jobs pass through the two-stage deduplication pipeline; scored jobs have scoring_status=scored; when AI Provider is unavailable jobs have scoring_status=unavailable; adapter health_status and last_run_at are updated after each run",
+      "files_hint": [
+        "backend/worker/main.py",
+        "backend/worker/scheduler.py",
+        "backend/worker/scoring_queue.py",
+        "backend/worker/tests/test_scheduler.py"
+      ]
+    },
+    {
+      "id": "T19",
+      "title": "Web dashboard UI: job list with AI scores, filters, and staleness warning",
+      "layer": "ui",
+      "deps": ["T15"],
+      "acs": ["AC-01", "AC-10", "AC-11"],
+      "dod": "dashboard page renders a job list from GET /jobs filtered by Search Profile values and sorted by ai_score; AI score and ai_score_explanation are shown per job card; a banner appears when scoring_unavailable is true in the response (AC-11); a staleness warning modal appears before document generation when the job was last updated more than 7 days ago (AC-10)",
+      "files_hint": ["frontend/dashboard/", "frontend/shared/"]
+    },
+    {
+      "id": "T20",
+      "title": "Source Registry UI: CRUD, enable/disable toggle, and health status display",
+      "layer": "ui",
+      "deps": ["T14"],
+      "acs": ["AC-04", "AC-12", "AC-13"],
+      "dod": "Source Registry page renders all sources with health_status badge, last_success_at, and last_error; add and edit forms show a validation error and block submission when URL is empty or adapter_type is unsupported (AC-04); enable/disable toggle calls PATCH /sources/{id}/enable and updates the row status immediately without a full page reload",
+      "files_hint": ["frontend/sources/"]
+    },
+    {
+      "id": "T21",
+      "title": "CV and Application UI: Master CV upload, document generation, and approval workflow",
+      "layer": "ui",
+      "deps": ["T16", "T17"],
+      "acs": ["AC-02", "AC-03", "AC-05", "AC-14"],
+      "dod": "Master CV upload page saves a new version and shows the confirmation message (AC-14); generate-documents button shows a clear error message when Master CV is absent (AC-05); generated document review shows fact_sources as inline citations; language selector appears before generation with German as the default for bilingual jobs (AC-02); Approve button transitions the Application to Approved and disables further editing (AC-03)",
+      "files_hint": ["frontend/documents/", "frontend/applications/"]
+    },
+    {
+      "id": "T22",
+      "title": "Integration test suite: pytest factories, API endpoint tests, and worker pipeline tests",
+      "layer": "tests",
+      "deps": ["T14", "T15", "T16", "T17", "T18"],
+      "acs": [
+        "AC-01", "AC-02", "AC-03", "AC-04", "AC-05",
+        "AC-06", "AC-07", "AC-08", "AC-09", "AC-10",
+        "AC-11", "AC-12", "AC-13", "AC-14"
+      ],
+      "dod": "pytest -x --cov passes with >= 80% coverage; each AC-01 through AC-14 has at least one integration test named after the AC; factory_boy factories for all seven entities defined in data-model.md §Test fixtures exist and use no real PII",
+      "files_hint": [
+        "backend/tests/conftest.py",
+        "backend/tests/factories.py",
+        "backend/tests/integration/"
+      ]
+    },
+    {
+      "id": "T23",
+      "title": "Docker Compose wiring: all containers, env vars, health checks, and volume mounts",
+      "layer": "wiring",
+      "deps": ["T18", "T22"],
+      "acs": [],
+      "dod": "docker compose up --build starts api, worker, frontend, and postgres containers; health checks for all containers pass within 60 seconds; docker compose down removes all containers cleanly; .env.example documents every required variable; LM Studio on the host is accessible via host.docker.internal from inside containers",
+      "files_hint": ["docker-compose.yml", ".env.example", "Makefile"]
+    }
+  ]
+}

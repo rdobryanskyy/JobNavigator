@@ -200,3 +200,34 @@ class SourceRepository:
         if row is None:
             raise JobSourceNotFoundError(source_id)
         return _row_to_dict(row)
+
+    def update_health_error(
+        self,
+        source_id: int,
+        *,
+        last_run_at: datetime.datetime,
+        last_error: str,
+    ) -> dict:
+        """Write error health metrics; keep last_success_at unchanged (AC-12, finding #17)."""
+        row = self._conn.execute(
+            text(
+                """
+                UPDATE job_sources SET
+                    health_status = 'error',
+                    last_run_at   = :last_run_at,
+                    last_error    = :last_error,
+                    updated_at    = :updated_at
+                WHERE id = :id
+                RETURNING *
+                """
+            ),
+            {
+                "id": source_id,
+                "last_run_at": last_run_at,
+                "last_error": last_error,
+                "updated_at": datetime.datetime.now(datetime.timezone.utc),
+            },
+        ).fetchone()
+        if row is None:
+            raise JobSourceNotFoundError(source_id)
+        return _row_to_dict(row)

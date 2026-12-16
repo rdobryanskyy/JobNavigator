@@ -1,0 +1,1606 @@
+openapi: 3.1.0
+
+info:
+  title: job-navigator API
+  version: 0.1.0
+  description: |
+    REST API for JobNavigator DE. The system aggregates IT jobs from 25+ German job boards,
+    scores them with AI, generates tailored CVs and cover letters, and controls the application
+    workflow with mandatory human approval before each submission. Single-user personal tool —
+    no authentication required. Access is restricted to localhost.
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Local development server
+
+# No authentication — single user, localhost only (SAD §8, spec §3).
+security: []
+
+tags:
+  - name: sources
+    description: Job Source Registry — manage, enable, disable, and monitor adapters (US-01, US-10)
+  - name: jobs
+    description: Job search, scoring, and listing (US-02, US-03)
+  - name: search-profiles
+    description: Search Profile management (US-02)
+  - name: master-cv
+    description: Master CV maintenance (US-08)
+  - name: applications
+    description: Application workflow — create, approve, and withdraw (US-05, US-07)
+  - name: documents
+    description: Tailored CV and Cover Letter generation and retrieval (US-04)
+
+paths:
+
+  # ── Sources ──────────────────────────────────────────────────────────────────
+
+  /sources:
+    get:
+      operationId: list_sources
+      tags: [sources]
+      summary: List all job sources with health status
+      description: >
+        Returns all configured Job Sources with their current health status, last run time,
+        and error description. Maps to US-01, US-10, AC-12, AC-13. Implements Flow 3 and Flow 5.
+      parameters:
+        - $ref: "#/components/parameters/AfterParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Job source list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobSourcePage"
+              example:
+                items:
+                  - id: 1
+                    name: "Arbeitsagentur"
+                    adapter_type: "arbeitsagentur"
+                    url: "https://www.arbeitsagentur.de"
+                    schedule: "0 */6 * * *"
+                    is_enabled: true
+                    health_status: "working"
+                    last_run_at: "2026-12-16T08:00:00Z"
+                    last_success_at: "2026-12-16T08:00:00Z"
+                    last_error: null
+                    success_rate: 98.50
+                    created_at: "2026-12-01T10:00:00Z"
+                    updated_at: "2026-12-16T08:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+
+    post:
+      operationId: create_source
+      tags: [sources]
+      summary: Add a new job source
+      description: >
+        Creates a new Job Source in the Source Registry. Validates that the URL field is not empty
+        and that the adapter type is a supported value. Blocks the save and returns a 422 error
+        when validation fails. Maps to AC-04, AC-13. Implements Flow 3 (alt branch: config is invalid).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobSourceCreate"
+            example:
+              name: "StepStone"
+              adapter_type: "stepstone"
+              url: "https://www.stepstone.de"
+              schedule: "0 */6 * * *"
+              is_enabled: true
+      responses:
+        "201":
+          description: Job source created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobSource"
+        "422":
+          description: Validation error — empty URL or unsupported adapter type (AC-04, Flow 3)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "source.validation_error"
+                message: "The URL field must not be empty."
+                details:
+                  field: "url"
+                  reason: "empty_value"
+
+  /sources/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      operationId: get_source
+      tags: [sources]
+      summary: Get a job source by ID
+      responses:
+        "200":
+          description: Job source
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobSource"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    put:
+      operationId: update_source
+      tags: [sources]
+      summary: Update a job source
+      description: >
+        Updates the configuration of an existing Job Source. Can enable or disable the source.
+        Validates the same constraints as create. Maps to AC-04, AC-13. Implements Flow 3.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobSourceUpdate"
+            example:
+              name: "StepStone"
+              adapter_type: "stepstone"
+              url: "https://www.stepstone.de"
+              schedule: "0 */6 * * *"
+              is_enabled: false
+      responses:
+        "200":
+          description: Updated job source
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobSource"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Validation error — empty URL or unsupported adapter type (AC-04, Flow 3)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "source.validation_error"
+                message: "The adapter type is not supported."
+                details:
+                  field: "adapter_type"
+                  reason: "unsupported_value"
+
+    delete:
+      operationId: delete_source
+      tags: [sources]
+      summary: Delete a job source
+      responses:
+        "204":
+          description: Job source deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Jobs ─────────────────────────────────────────────────────────────────────
+
+  /jobs:
+    get:
+      operationId: list_jobs
+      tags: [jobs]
+      summary: Search and list jobs with scoring
+      description: >
+        Returns normalized jobs from all enabled sources, filtered by Search Profile parameters.
+        Results are sorted by AI score descending by default. When ai_sort is false, results are
+        sorted by posted_at descending. Jobs with scoring_status=unavailable are included with no
+        score. When at least one job has scoring_status=unavailable, the response sets
+        ai_scoring_unavailable=true so the UI can notify the Job Seeker (AC-11).
+        Maps to US-02, US-03, AC-01, AC-11. Implements Flow 1 and Flow 8 (sync part).
+      parameters:
+        - name: search_profile_id
+          in: query
+          schema:
+            type: integer
+          description: Apply this Search Profile's filters to the query
+        - name: title
+          in: query
+          schema:
+            type: string
+          description: Filter by job title (partial match)
+        - name: skills
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: false
+          description: Filter jobs that require any of these skills
+        - name: locations
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: false
+          description: Filter by city or region
+        - name: language
+          in: query
+          schema:
+            type: string
+            enum: [de, en]
+          description: Filter by detected job language
+        - name: experience_level
+          in: query
+          schema:
+            type: string
+          description: Filter by experience level (e.g. senior, lead)
+        - name: salary_min
+          in: query
+          schema:
+            type: number
+          description: Minimum salary filter
+        - name: salary_max
+          in: query
+          schema:
+            type: number
+          description: Maximum salary filter
+        - name: scoring_status
+          in: query
+          schema:
+            type: string
+            enum: [pending, scored, unavailable]
+          description: Filter by AI scoring status
+        - name: ai_sort
+          in: query
+          schema:
+            type: boolean
+            default: true
+          description: >
+            Sort by AI score descending when true. Sort by posted_at descending when false.
+        - $ref: "#/components/parameters/AfterParam"
+        - $ref: "#/components/parameters/BeforeParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Job list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobPage"
+              example:
+                items:
+                  - id: 42
+                    title: "Solution Architect"
+                    company_name: "Test GmbH"
+                    location: "Berlin"
+                    language: "de"
+                    salary_min: 90000
+                    salary_max: 120000
+                    salary_currency: "EUR"
+                    experience_level: "lead"
+                    ai_score: 92.50
+                    ai_score_explanation: "Strong match for Solution Architect role."
+                    scoring_status: "scored"
+                    last_updated_from_source: "2026-12-15T10:00:00Z"
+                    posted_at: "2026-12-14T09:00:00Z"
+                    created_at: "2026-12-14T10:00:00Z"
+                    updated_at: "2026-12-15T10:00:00Z"
+                has_next: true
+                has_prev: false
+                next_cursor: "eyJpZCI6NDJ9"
+                ai_scoring_unavailable: false
+
+  /jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      operationId: get_job
+      tags: [jobs]
+      summary: Get a job by ID
+      description: >
+        Returns the full job record including the description text and all source URLs from the
+        job_source_jobs join table. Maps to US-02, US-03.
+      responses:
+        "200":
+          description: Job detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobDetail"
+              example:
+                id: 42
+                title: "Solution Architect"
+                company_name: "Test GmbH"
+                location: "Berlin"
+                description: "We are looking for a Solution Architect..."
+                url: "https://www.stepstone.de/job/example"
+                language: "de"
+                salary_min: 90000
+                salary_max: 120000
+                salary_currency: "EUR"
+                experience_level: "lead"
+                ai_score: 92.50
+                ai_score_explanation: "Strong match for Solution Architect role."
+                scoring_status: "scored"
+                last_updated_from_source: "2026-12-15T10:00:00Z"
+                posted_at: "2026-12-14T09:00:00Z"
+                created_at: "2026-12-14T10:00:00Z"
+                updated_at: "2026-12-15T10:00:00Z"
+                sources:
+                  - job_source_id: 1
+                    source_url: "https://www.stepstone.de/job/example"
+                    scraped_at: "2026-12-15T10:00:00Z"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Search Profiles ───────────────────────────────────────────────────────────
+
+  /search-profiles:
+    get:
+      operationId: list_search_profiles
+      tags: [search-profiles]
+      summary: List all search profiles
+      description: Returns all saved Search Profiles. Maps to US-02.
+      parameters:
+        - $ref: "#/components/parameters/AfterParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Search profile list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchProfilePage"
+              example:
+                items:
+                  - id: 1
+                    name: "Solution Architect DE"
+                    job_titles: ["Solution Architect", "Technical Lead"]
+                    skills: ["Python", "FastAPI", "PostgreSQL"]
+                    locations: ["Berlin", "Munich"]
+                    salary_min: 90000
+                    salary_max: 130000
+                    languages: ["de"]
+                    experience_levels: ["lead", "senior"]
+                    is_active: true
+                    created_at: "2026-12-01T10:00:00Z"
+                    updated_at: "2026-12-01T10:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+
+    post:
+      operationId: create_search_profile
+      tags: [search-profiles]
+      summary: Create a search profile
+      description: Creates a new Search Profile with filter criteria for job search. Maps to US-02.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchProfileCreate"
+            example:
+              name: "Solution Architect DE"
+              job_titles: ["Solution Architect", "Technical Lead"]
+              skills: ["Python", "FastAPI", "PostgreSQL"]
+              locations: ["Berlin", "Munich"]
+              salary_min: 90000
+              salary_max: 130000
+              languages: ["de"]
+              experience_levels: ["lead", "senior"]
+              is_active: true
+      responses:
+        "201":
+          description: Search profile created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchProfile"
+        "422":
+          description: Validation error — missing required fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "search_profile.validation_error"
+                message: "The name field must not be empty."
+                details:
+                  field: "name"
+                  reason: "empty_value"
+
+  /search-profiles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      operationId: get_search_profile
+      tags: [search-profiles]
+      summary: Get a search profile by ID
+      responses:
+        "200":
+          description: Search profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchProfile"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    put:
+      operationId: update_search_profile
+      tags: [search-profiles]
+      summary: Update a search profile
+      description: Updates an existing Search Profile. Can activate or deactivate the profile. Maps to US-02.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchProfileUpdate"
+            example:
+              name: "Solution Architect DE (updated)"
+              is_active: false
+      responses:
+        "200":
+          description: Updated search profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchProfile"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    delete:
+      operationId: delete_search_profile
+      tags: [search-profiles]
+      summary: Delete a search profile
+      responses:
+        "204":
+          description: Search profile deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Master CV ─────────────────────────────────────────────────────────────────
+
+  /master-cv:
+    get:
+      operationId: get_master_cv
+      tags: [master-cv]
+      summary: Get the current Master CV
+      description: >
+        Returns the latest version of the Master CV (the row with the highest id).
+        Returns 404 when no Master CV has been uploaded yet. Maps to US-08, AC-05, AC-14.
+        Implements Flow 6.
+      responses:
+        "200":
+          description: Current Master CV (latest version)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MasterCV"
+              example:
+                id: 3
+                content: "# Test User\n\nSolution Architect with 10 years of experience..."
+                file_path: null
+                format: "markdown"
+                file_name: null
+                version: 3
+                created_at: "2026-12-16T10:00:00Z"
+                updated_at: "2026-12-16T10:00:00Z"
+        "404":
+          description: No Master CV uploaded yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "master_cv.not_found"
+                message: "No Master CV has been uploaded yet. Upload a Master CV first."
+
+    post:
+      operationId: save_master_cv
+      tags: [master-cv]
+      summary: Save a new Master CV version
+      description: >
+        Inserts a new Master CV version. Each save creates a new row — existing versions are not
+        changed. The service layer sets the version number. AC-06 is enforced structurally: AI code
+        paths receive a read-only handle to the Master CV and cannot call this endpoint.
+        Content must not be empty when format is markdown. Maps to US-08, AC-06, AC-14.
+        Implements Flow 6 (config is valid branch and validation error alt branch).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MasterCVCreate"
+            example:
+              content: "# Test User\n\nSolution Architect with 10 years of experience..."
+              format: "markdown"
+              file_name: null
+              file_path: null
+      responses:
+        "201":
+          description: New Master CV version saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MasterCV"
+        "422":
+          description: Validation error — empty content or unsupported format (Flow 6 alt branch)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "master_cv.validation_error"
+                message: "The content field must not be empty."
+                details:
+                  field: "content"
+                  reason: "empty_value"
+
+  /master-cv/history:
+    get:
+      operationId: list_master_cv_versions
+      tags: [master-cv]
+      summary: List all Master CV versions
+      description: Returns all saved Master CV versions in descending order (latest first). Maps to US-08.
+      parameters:
+        - $ref: "#/components/parameters/AfterParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Master CV version list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MasterCVPage"
+              example:
+                items:
+                  - id: 3
+                    content: "# Test User\n\nSolution Architect..."
+                    file_path: null
+                    format: "markdown"
+                    file_name: null
+                    version: 3
+                    created_at: "2026-12-16T10:00:00Z"
+                    updated_at: "2026-12-16T10:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+
+  # ── Applications ──────────────────────────────────────────────────────────────
+
+  /applications:
+    get:
+      operationId: list_applications
+      tags: [applications]
+      summary: List all applications
+      description: >
+        Returns all Applications sorted by status and created date. Supports filtering by status.
+        Maps to US-07, AC-08. Implements Flow 7 (open Applications section).
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ApplicationStatus"
+          description: Filter by application status
+        - $ref: "#/components/parameters/AfterParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Application list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicationPage"
+              example:
+                items:
+                  - id: 1
+                    job_id: 42
+                    status: "draft"
+                    notes: null
+                    stale_job_acknowledged: false
+                    submitted_at: null
+                    created_at: "2026-12-16T10:00:00Z"
+                    updated_at: "2026-12-16T10:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+
+    post:
+      operationId: create_application
+      tags: [applications]
+      summary: Create a new application for a job
+      description: >
+        Creates an Application in draft status for the given job. The service checks whether an
+        Applied Application already exists for this job. If one exists, the action is blocked and a
+        409 conflict is returned with the existing Application ID and submission date (AC-08).
+        Maps to US-07, AC-08. Implements Flow 7 (create Application, both branches).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplicationCreate"
+            example:
+              job_id: 42
+      responses:
+        "201":
+          description: Application created in draft status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+              example:
+                id: 1
+                job_id: 42
+                status: "draft"
+                notes: null
+                stale_job_acknowledged: false
+                submitted_at: null
+                created_at: "2026-12-16T10:00:00Z"
+                updated_at: "2026-12-16T10:00:00Z"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "job.not_found"
+                message: "No job found with this ID."
+        "409":
+          description: >
+            Conflict — an Applied Application already exists for this job (AC-08, Flow 7 alt branch).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "application.duplicate"
+                message: "An Applied Application already exists for this job."
+                details:
+                  existing_application_id: 1
+                  submitted_at: "2026-12-10T14:00:00Z"
+
+  /applications/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      operationId: get_application
+      tags: [applications]
+      summary: Get an application by ID
+      responses:
+        "200":
+          description: Application
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /applications/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    post:
+      operationId: approve_application
+      tags: [applications]
+      summary: Approve an application
+      description: >
+        Transitions the Application status from documents_ready to approved. Only an Application
+        in documents_ready state can be approved. All other state transitions return a 422 error.
+        After approval the Application is available for Browser Autofill (not in MVP).
+        Maps to US-05, AC-03, AC-07, ADR-0008. Implements Flow 2 (approve branch).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notes:
+                  type: [string, "null"]
+                  description: Optional review notes added during approval
+            example:
+              notes: "CV looks good. Ready to submit."
+      responses:
+        "200":
+          description: Application approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+              example:
+                id: 1
+                job_id: 42
+                status: "approved"
+                notes: "CV looks good. Ready to submit."
+                stale_job_acknowledged: false
+                submitted_at: null
+                created_at: "2026-12-16T10:00:00Z"
+                updated_at: "2026-12-16T12:00:00Z"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: >
+            Invalid state transition — the Application is not in documents_ready status (ADR-0008).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "application.invalid_transition"
+                message: "The application must be in documents_ready status to approve it."
+                details:
+                  current_status: "draft"
+
+  /applications/{id}/withdraw:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    post:
+      operationId: withdraw_application
+      tags: [applications]
+      summary: Withdraw an application
+      description: >
+        Transitions the Application to withdrawn status. The transition is allowed from any status
+        except applied. Attempting to withdraw an Applied Application returns a 422 error (AC-03,
+        ADR-0008). Maps to US-05, AC-03, ADR-0008.
+      responses:
+        "200":
+          description: Application withdrawn
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+              example:
+                id: 1
+                job_id: 42
+                status: "withdrawn"
+                notes: null
+                stale_job_acknowledged: false
+                submitted_at: null
+                created_at: "2026-12-16T10:00:00Z"
+                updated_at: "2026-12-16T13:00:00Z"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Invalid state transition — cannot withdraw an Applied Application (ADR-0008).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "application.invalid_transition"
+                message: "An Applied application cannot be withdrawn."
+                details:
+                  current_status: "applied"
+
+  # ── Documents ─────────────────────────────────────────────────────────────────
+
+  /applications/{id}/documents:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    post:
+      operationId: generate_documents
+      tags: [documents]
+      summary: Generate Tailored CV and Cover Letter for an application
+      description: >
+        Triggers AI generation of a Tailored CV and a Cover Letter for the application's job.
+        The service runs these checks before generation:
+        1. Master CV must exist — returns 422 master_cv.missing if not (AC-05, Flow 2 alt branch).
+        2. Job staleness check — if the job was not updated from the source for more than 7 days,
+           returns 409 job.stale_warning with days_since_update and source_url (AC-10, Flow 9).
+           The client can retry with stale_acknowledged=true to proceed past the warning.
+        3. Language detection — the service auto-detects the job language. For bilingual jobs,
+           de is the default. The language query parameter overrides the auto-detected value (AC-02).
+        After successful generation the Application status transitions to documents_ready and the
+        response includes both generated documents. Each fact in the Tailored CV is traced to a
+        Master CV section (ADR-0007). Facts that cannot be traced are listed in unverified_facts.
+        Maps to US-04, AC-02, AC-05, AC-06, AC-10. Implements Flow 2 and Flow 9.
+      parameters:
+        - name: stale_acknowledged
+          in: query
+          schema:
+            type: boolean
+            default: false
+          description: Set to true to proceed despite a staleness warning (AC-10, Flow 9)
+        - name: language
+          in: query
+          schema:
+            type: string
+            enum: [de, en]
+          description: >
+            Override the auto-detected document language. Bilingual jobs default to de (AC-02,
+            ADR-0009).
+      responses:
+        "200":
+          description: Documents generated — Application is now in documents_ready status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GeneratedDocuments"
+              example:
+                application_id: 1
+                status: "documents_ready"
+                tailored_cv:
+                  id: 10
+                  application_id: 1
+                  master_cv_id: 3
+                  job_id: 42
+                  format: "markdown"
+                  language: "de"
+                  content: "# Test User\n\nTailored for Solution Architect role at Test GmbH..."
+                  file_path: null
+                  fact_sources:
+                    "10 years of experience":
+                      master_cv_section: "Experience"
+                  unverified_facts: []
+                  created_at: "2026-12-16T12:00:00Z"
+                  updated_at: "2026-12-16T12:00:00Z"
+                cover_letter:
+                  id: 5
+                  application_id: 1
+                  job_id: 42
+                  format: "markdown"
+                  language: "de"
+                  content: "Sehr geehrte Damen und Herren, ich bewerbe mich..."
+                  file_path: null
+                  created_at: "2026-12-16T12:00:00Z"
+                  updated_at: "2026-12-16T12:00:00Z"
+        "404":
+          description: Application or job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "application.not_found"
+                message: "No application found with this ID."
+        "409":
+          description: >
+            Staleness warning — the job was not updated from its source for more than 7 days
+            (AC-10, Flow 9 alt branch). Set stale_acknowledged=true to proceed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "job.stale_warning"
+                message: "This job has not been updated from the source for 15 days. It may be outdated."
+                details:
+                  days_since_update: 15
+                  source_url: "https://www.stepstone.de/job/example"
+        "422":
+          description: >
+            Validation error — Master CV is missing (AC-05, Flow 2 alt branch: Master CV is missing).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                code: "master_cv.missing"
+                message: "Upload a Master CV before generating documents."
+
+  /applications/{id}/documents/tailored-cv:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      operationId: get_tailored_cv
+      tags: [documents]
+      summary: Get the Tailored CV for an application
+      description: >
+        Returns the Tailored CV for the given Application, including fact_sources and
+        unverified_facts for review during Approval (ADR-0007). Maps to US-04, US-05.
+      responses:
+        "200":
+          description: Tailored CV
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TailoredCV"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /applications/{id}/documents/cover-letter:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      operationId: get_cover_letter
+      tags: [documents]
+      summary: Get the Cover Letter for an application
+      description: Returns the Cover Letter for the given Application. Maps to US-04, US-05.
+      responses:
+        "200":
+          description: Cover Letter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoverLetter"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+      description: Integer primary key of the resource
+
+    AfterParam:
+      name: after
+      in: query
+      schema:
+        type: string
+      description: Opaque cursor — start the page after this item (forward pagination)
+
+    BeforeParam:
+      name: before
+      in: query
+      schema:
+        type: string
+      description: Opaque cursor — start the page before this item (backward pagination)
+
+    LimitParam:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+      description: Maximum number of items per page
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: "resource.not_found"
+            message: "The requested resource was not found."
+
+  schemas:
+
+    # ── Error envelope ────────────────────────────────────────────────────────
+
+    Error:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          pattern: "^[a-z_]+\\.[a-z_]+$"
+          description: >
+            Machine-readable error code in module.error_name format (neutral snake_case convention).
+          example: "source.validation_error"
+        message:
+          type: string
+          description: Human-readable error message.
+        details:
+          type: ["object", "null"]
+          description: Optional structured context (field errors, conflicting id, staleness data).
+
+    # ── Pagination wrapper ────────────────────────────────────────────────────
+
+    PageMeta:
+      type: object
+      required: [has_next, has_prev]
+      properties:
+        has_next:
+          type: boolean
+        has_prev:
+          type: boolean
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page. Null when has_next is false.
+
+    # ── Shared enums ──────────────────────────────────────────────────────────
+
+    ApplicationStatus:
+      type: string
+      enum: [draft, documents_ready, approved, applied, withdrawn]
+      description: >
+        Five-state machine for the Application lifecycle (ADR-0008, AC-03).
+        Valid transitions: draft→documents_ready (generate), documents_ready→approved (approve),
+        approved→applied (autofill — not in MVP), any→withdrawn (except applied).
+
+    DocumentFormat:
+      type: string
+      enum: [markdown, pdf, docx]
+
+    DocumentLanguage:
+      type: string
+      enum: [de, en]
+
+    ScoringStatus:
+      type: string
+      enum: [pending, scored, unavailable]
+      description: >
+        AI scoring status for a job (AC-11, Flow 8).
+        pending — not yet scored. scored — AI score available. unavailable — AI Provider failed.
+
+    HealthStatus:
+      type: string
+      enum: [working, error, rate_limited]
+      description: Adapter health status recorded by the Worker (AC-12, Flow 5).
+
+    # ── Job Source ────────────────────────────────────────────────────────────
+
+    JobSource:
+      type: object
+      required: [id, name, adapter_type, url, is_enabled, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: "data-model: job_sources.id (SERIAL PK)"
+        name:
+          type: string
+          description: "data-model: job_sources.name (TEXT NOT NULL)"
+        adapter_type:
+          type: string
+          description: "data-model: job_sources.adapter_type (TEXT NOT NULL) — adapter module key"
+        url:
+          type: string
+          description: "data-model: job_sources.url (TEXT NOT NULL) — base URL"
+        schedule:
+          type: [string, "null"]
+          description: "data-model: job_sources.schedule (TEXT nullable) — cron expression"
+        is_enabled:
+          type: boolean
+          description: "data-model: job_sources.is_enabled (BOOLEAN NOT NULL DEFAULT true)"
+        health_status:
+          $ref: "#/components/schemas/HealthStatus"
+          description: "data-model: job_sources.health_status (TEXT nullable)"
+        last_run_at:
+          type: [string, "null"]
+          format: date-time
+          description: "data-model: job_sources.last_run_at (TIMESTAMPTZ nullable)"
+        last_success_at:
+          type: [string, "null"]
+          format: date-time
+          description: "data-model: job_sources.last_success_at (TIMESTAMPTZ nullable)"
+        last_error:
+          type: [string, "null"]
+          description: "data-model: job_sources.last_error (TEXT nullable)"
+        success_rate:
+          type: [number, "null"]
+          description: "data-model: job_sources.success_rate (NUMERIC(5,2) nullable) — rolling 7-day %"
+        created_at:
+          type: string
+          format: date-time
+          description: "data-model: job_sources.created_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+        updated_at:
+          type: string
+          format: date-time
+          description: "data-model: job_sources.updated_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    JobSourceCreate:
+      type: object
+      required: [name, adapter_type, url]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: Display name for the source
+        adapter_type:
+          type: string
+          description: Adapter module key — must match a supported adapter
+        url:
+          type: string
+          minLength: 1
+          description: Base URL — must not be empty (AC-04)
+        schedule:
+          type: [string, "null"]
+          description: Cron expression or interval string
+        is_enabled:
+          type: boolean
+          default: true
+
+    JobSourceUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        adapter_type:
+          type: string
+        url:
+          type: string
+          minLength: 1
+        schedule:
+          type: [string, "null"]
+        is_enabled:
+          type: boolean
+
+    JobSourcePage:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/JobSource"
+
+    # ── Job ───────────────────────────────────────────────────────────────────
+
+    JobSummary:
+      type: object
+      required: [id, title, company_name, content_hash, scoring_status, last_updated_from_source, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: "data-model: jobs.id (SERIAL PK)"
+        title:
+          type: string
+          description: "data-model: jobs.title (TEXT NOT NULL) — original title from source"
+        company_name:
+          type: string
+          description: "data-model: jobs.company_name (TEXT NOT NULL)"
+        location:
+          type: [string, "null"]
+          description: "data-model: jobs.location (TEXT nullable)"
+        language:
+          type: [string, "null"]
+          description: "data-model: jobs.language (TEXT nullable) — de or en (AC-02)"
+        salary_min:
+          type: [number, "null"]
+          description: "data-model: jobs.salary_min (NUMERIC nullable)"
+        salary_max:
+          type: [number, "null"]
+          description: "data-model: jobs.salary_max (NUMERIC nullable)"
+        salary_currency:
+          type: [string, "null"]
+          description: "data-model: jobs.salary_currency (TEXT nullable) — e.g. EUR"
+        experience_level:
+          type: [string, "null"]
+          description: "data-model: jobs.experience_level (TEXT nullable) — e.g. senior, lead"
+        content_hash:
+          type: string
+          description: "data-model: jobs.content_hash (TEXT NOT NULL UNIQUE) — SHA of normalized text (AC-09)"
+        ai_score:
+          type: [number, "null"]
+          description: "data-model: jobs.ai_score (NUMERIC(5,2) nullable) — relevance score 0–100"
+        ai_score_explanation:
+          type: [string, "null"]
+          description: "data-model: jobs.ai_score_explanation (TEXT nullable)"
+        scoring_status:
+          $ref: "#/components/schemas/ScoringStatus"
+          description: "data-model: jobs.scoring_status (TEXT NOT NULL DEFAULT 'pending')"
+        last_updated_from_source:
+          type: string
+          format: date-time
+          description: "data-model: jobs.last_updated_from_source (TIMESTAMPTZ NOT NULL DEFAULT now()) — staleness check (AC-10)"
+        posted_at:
+          type: [string, "null"]
+          format: date-time
+          description: "data-model: jobs.posted_at (TIMESTAMPTZ nullable)"
+        created_at:
+          type: string
+          format: date-time
+          description: "data-model: jobs.created_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+        updated_at:
+          type: string
+          format: date-time
+          description: "data-model: jobs.updated_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    JobDetail:
+      allOf:
+        - $ref: "#/components/schemas/JobSummary"
+        - type: object
+          properties:
+            description:
+              type: [string, "null"]
+              description: "data-model: jobs.description (TEXT nullable)"
+            url:
+              type: [string, "null"]
+              description: "data-model: jobs.url (TEXT nullable) — URL from the first source"
+            sources:
+              type: array
+              description: All sources that provided this job (from job_source_jobs)
+              items:
+                $ref: "#/components/schemas/JobSourceRef"
+
+    JobSourceRef:
+      type: object
+      required: [job_source_id, scraped_at]
+      additionalProperties: false
+      properties:
+        job_source_id:
+          type: integer
+          description: "data-model: job_source_jobs.job_source_id (FK → job_sources.id)"
+        source_url:
+          type: [string, "null"]
+          description: "data-model: job_source_jobs.source_url (TEXT nullable)"
+        scraped_at:
+          type: string
+          format: date-time
+          description: "data-model: job_source_jobs.scraped_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    JobPage:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/JobSummary"
+            ai_scoring_unavailable:
+              type: boolean
+              description: >
+                True when at least one job in the result set has scoring_status=unavailable.
+                The UI must notify the Job Seeker that AI scoring is temporarily unavailable (AC-11).
+
+    # ── Search Profile ────────────────────────────────────────────────────────
+
+    SearchProfile:
+      type: object
+      required: [id, name, job_titles, skills, locations, languages, experience_levels, is_active, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: "data-model: search_profiles.id (SERIAL PK)"
+        name:
+          type: string
+          description: "data-model: search_profiles.name (TEXT NOT NULL)"
+        job_titles:
+          type: array
+          items:
+            type: string
+          description: "data-model: search_profiles.job_titles (TEXT[] NOT NULL DEFAULT '{}')"
+        skills:
+          type: array
+          items:
+            type: string
+          description: "data-model: search_profiles.skills (TEXT[] NOT NULL DEFAULT '{}')"
+        locations:
+          type: array
+          items:
+            type: string
+          description: "data-model: search_profiles.locations (TEXT[] NOT NULL DEFAULT '{}')"
+        salary_min:
+          type: [number, "null"]
+          description: "data-model: search_profiles.salary_min (NUMERIC nullable)"
+        salary_max:
+          type: [number, "null"]
+          description: "data-model: search_profiles.salary_max (NUMERIC nullable)"
+        languages:
+          type: array
+          items:
+            type: string
+          description: "data-model: search_profiles.languages (TEXT[] NOT NULL DEFAULT '{}') — de, en"
+        experience_levels:
+          type: array
+          items:
+            type: string
+          description: "data-model: search_profiles.experience_levels (TEXT[] NOT NULL DEFAULT '{}')"
+        is_active:
+          type: boolean
+          description: "data-model: search_profiles.is_active (BOOLEAN NOT NULL DEFAULT true)"
+        created_at:
+          type: string
+          format: date-time
+          description: "data-model: search_profiles.created_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+        updated_at:
+          type: string
+          format: date-time
+          description: "data-model: search_profiles.updated_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    SearchProfileCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        job_titles:
+          type: array
+          items:
+            type: string
+          default: []
+        skills:
+          type: array
+          items:
+            type: string
+          default: []
+        locations:
+          type: array
+          items:
+            type: string
+          default: []
+        salary_min:
+          type: [number, "null"]
+        salary_max:
+          type: [number, "null"]
+        languages:
+          type: array
+          items:
+            type: string
+          default: []
+        experience_levels:
+          type: array
+          items:
+            type: string
+          default: []
+        is_active:
+          type: boolean
+          default: true
+
+    SearchProfileUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        job_titles:
+          type: array
+          items:
+            type: string
+        skills:
+          type: array
+          items:
+            type: string
+        locations:
+          type: array
+          items:
+            type: string
+        salary_min:
+          type: [number, "null"]
+        salary_max:
+          type: [number, "null"]
+        languages:
+          type: array
+          items:
+            type: string
+        experience_levels:
+          type: array
+          items:
+            type: string
+        is_active:
+          type: boolean
+
+    SearchProfilePage:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/SearchProfile"
+
+    # ── Master CV ─────────────────────────────────────────────────────────────
+
+    MasterCV:
+      type: object
+      required: [id, format, version, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: "data-model: master_cvs.id (SERIAL PK) — also serves as version ordering"
+        content:
+          type: [string, "null"]
+          description: "data-model: master_cvs.content (TEXT nullable) — CV content for markdown format"
+        file_path:
+          type: [string, "null"]
+          description: "data-model: master_cvs.file_path (TEXT nullable) — path to stored file for binary formats"
+        format:
+          $ref: "#/components/schemas/DocumentFormat"
+          description: "data-model: master_cvs.format (TEXT NOT NULL)"
+        file_name:
+          type: [string, "null"]
+          description: "data-model: master_cvs.file_name (TEXT nullable) — original filename from upload"
+        version:
+          type: integer
+          description: "data-model: master_cvs.version (INTEGER NOT NULL) — monotonically increasing"
+        created_at:
+          type: string
+          format: date-time
+          description: "data-model: master_cvs.created_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+        updated_at:
+          type: string
+          format: date-time
+          description: "data-model: master_cvs.updated_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    MasterCVCreate:
+      type: object
+      required: [format]
+      additionalProperties: false
+      properties:
+        content:
+          type: [string, "null"]
+          description: CV content for text formats. Must not be empty when format is markdown.
+        file_path:
+          type: [string, "null"]
+          description: Relative path to an already-stored file for binary formats (pdf, docx).
+        format:
+          $ref: "#/components/schemas/DocumentFormat"
+        file_name:
+          type: [string, "null"]
+          description: Original filename from the upload.
+
+    MasterCVPage:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/MasterCV"
+
+    # ── Application ───────────────────────────────────────────────────────────
+
+    Application:
+      type: object
+      required: [id, job_id, status, stale_job_acknowledged, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: "data-model: applications.id (SERIAL PK)"
+        job_id:
+          type: integer
+          description: "data-model: applications.job_id (FK → jobs.id NOT NULL)"
+        status:
+          $ref: "#/components/schemas/ApplicationStatus"
+          description: "data-model: applications.status (TEXT NOT NULL DEFAULT 'draft')"
+        notes:
+          type: [string, "null"]
+          description: "data-model: applications.notes (TEXT nullable) — user notes from approval review"
+        stale_job_acknowledged:
+          type: boolean
+          description: "data-model: applications.stale_job_acknowledged (BOOLEAN NOT NULL DEFAULT false) — set when user confirms stale warning (AC-10)"
+        submitted_at:
+          type: [string, "null"]
+          format: date-time
+          description: "data-model: applications.submitted_at (TIMESTAMPTZ nullable) — set on transition to applied"
+        created_at:
+          type: string
+          format: date-time
+          description: "data-model: applications.created_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+        updated_at:
+          type: string
+          format: date-time
+          description: "data-model: applications.updated_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    ApplicationCreate:
+      type: object
+      required: [job_id]
+      additionalProperties: false
+      properties:
+        job_id:
+          type: integer
+          description: ID of the job to create an Application for
+
+    ApplicationPage:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Application"
+
+    # ── Tailored CV ───────────────────────────────────────────────────────────
+
+    TailoredCV:
+      type: object
+      required: [id, application_id, master_cv_id, job_id, format, language, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: "data-model: tailored_cvs.id (SERIAL PK)"
+        application_id:
+          type: integer
+          description: "data-model: tailored_cvs.application_id (FK → applications.id NOT NULL UNIQUE)"
+        master_cv_id:
+          type: integer
+          description: "data-model: tailored_cvs.master_cv_id (FK → master_cvs.id NOT NULL)"
+        job_id:
+          type: integer
+          description: "data-model: tailored_cvs.job_id (FK → jobs.id NOT NULL) — denormalized"
+        content:
+          type: [string, "null"]
+          description: "data-model: tailored_cvs.content (TEXT nullable)"
+        file_path:
+          type: [string, "null"]
+          description: "data-model: tailored_cvs.file_path (TEXT nullable)"
+        format:
+          $ref: "#/components/schemas/DocumentFormat"
+          description: "data-model: tailored_cvs.format (TEXT NOT NULL)"
+        language:
+          $ref: "#/components/schemas/DocumentLanguage"
+          description: "data-model: tailored_cvs.language (TEXT NOT NULL) — de or en (AC-02, ADR-0009)"
+        fact_sources:
+          type: ["object", "null"]
+          description: "data-model: tailored_cvs.fact_sources (JSONB nullable) — fact → Master CV section mapping (ADR-0007)"
+        unverified_facts:
+          type: ["array", "null"]
+          description: "data-model: tailored_cvs.unverified_facts (JSONB nullable) — facts not traceable to Master CV; shown at Approval (ADR-0007)"
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+          description: "data-model: tailored_cvs.created_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+        updated_at:
+          type: string
+          format: date-time
+          description: "data-model: tailored_cvs.updated_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    # ── Cover Letter ──────────────────────────────────────────────────────────
+
+    CoverLetter:
+      type: object
+      required: [id, application_id, job_id, format, language, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: "data-model: cover_letters.id (SERIAL PK)"
+        application_id:
+          type: integer
+          description: "data-model: cover_letters.application_id (FK → applications.id NOT NULL UNIQUE)"
+        job_id:
+          type: integer
+          description: "data-model: cover_letters.job_id (FK → jobs.id NOT NULL) — denormalized"
+        content:
+          type: [string, "null"]
+          description: "data-model: cover_letters.content (TEXT nullable)"
+        file_path:
+          type: [string, "null"]
+          description: "data-model: cover_letters.file_path (TEXT nullable)"
+        format:
+          $ref: "#/components/schemas/DocumentFormat"
+          description: "data-model: cover_letters.format (TEXT NOT NULL)"
+        language:
+          $ref: "#/components/schemas/DocumentLanguage"
+          description: "data-model: cover_letters.language (TEXT NOT NULL) — de or en (ADR-0009)"
+        created_at:
+          type: string
+          format: date-time
+          description: "data-model: cover_letters.created_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+        updated_at:
+          type: string
+          format: date-time
+          description: "data-model: cover_letters.updated_at (TIMESTAMPTZ NOT NULL DEFAULT now())"
+
+    GeneratedDocuments:
+      type: object
+      required: [application_id, status, tailored_cv, cover_letter]
+      additionalProperties: false
+      properties:
+        application_id:
+          type: integer
+        status:
+          $ref: "#/components/schemas/ApplicationStatus"
+        tailored_cv:
+          $ref: "#/components/schemas/TailoredCV"
+        cover_letter:
+          $ref: "#/components/schemas/CoverLetter"

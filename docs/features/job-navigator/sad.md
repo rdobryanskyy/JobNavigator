@@ -234,6 +234,246 @@ sequenceDiagram
     end
 ```
 
+**Flow 3: Source management**
+
+```mermaid
+sequenceDiagram
+    actor User as Job Seeker
+    participant UI as Web Dashboard
+    participant Service as Backend API
+    participant Store as PostgreSQL
+
+    Note over User,Store: Precondition: Job Seeker opens Source Registry
+
+    User->>UI: open Source Registry
+    UI->>Service: get all sources
+    Service->>Store: query sources with health status
+    Store-->>Service: source list
+    Service-->>UI: source list with health status
+    UI-->>User: show Source Registry with current statuses
+
+    User->>UI: add, edit, enable, or disable a source
+    UI->>Service: save source config
+
+    alt config is invalid (empty URL or unsupported adapter type)
+        Service-->>UI: validation error — field names and reasons
+        UI-->>User: show what to fix; block save (AC-04)
+    else config is valid
+        Service->>Store: persist source config
+        Note over Service,Store: persists Job Source
+        Store-->>Service: saved
+        Service-->>UI: updated source
+        UI-->>User: show updated Source Registry (AC-13)
+    end
+
+    Note over User,Store: Postcondition: Source Registry shows the current state of all sources
+```
+
+**Flow 4: Two-stage deduplication**
+
+```mermaid
+sequenceDiagram
+    participant Worker as Background Worker
+    participant Store as PostgreSQL
+
+    Note over Worker,Store: Async: triggered by scraping schedule
+    Note over Worker,Store: Precondition: Worker has a raw job listing from a Job Source adapter
+
+    Worker->>Worker: normalize raw job listing
+    Worker->>Worker: compute Content Hash (SHA of normalized job text)
+    Worker->>Store: check by Content Hash (idempotency key)
+
+    alt exact Content Hash match
+        Store-->>Worker: existing Job record
+        Worker->>Store: add source to existing Job sources list
+        Note over Worker,Store: persists Job (updated sources)
+    else no exact match — stage 2
+        Worker->>Store: query candidates by normalized company name and title
+        Store-->>Worker: candidate Jobs
+
+        alt fuzzy match found (similarity >= 80%)
+            Worker->>Store: add source to matched Job
+            Note over Worker,Store: persists Job (merged)
+        else no match
+            Worker->>Store: save new Job
+            Note over Worker,Store: persists Job (new record)
+        end
+    end
+
+    Note over Worker,Store: Retry: 3 attempts with exponential backoff on Store error
+    Note over Worker,Store: Dead-letter: after 3 failures, log job as unprocessed for manual review (AC-09)
+```
+
+**Flow 5: Adapter health monitoring**
+
+```mermaid
+sequenceDiagram
+    actor User as Job Seeker
+    participant UI as Web Dashboard
+    participant Service as Backend API
+    participant Store as PostgreSQL
+
+    Note over User,Store: Precondition: Worker scraping runs have recorded adapter results in the Store
+
+    User->>UI: open Source Registry
+    UI->>Service: get adapter health status
+    Service->>Store: query sources with last run result, success rate, and last error
+    Store-->>Service: source health records
+    Service->>Service: classify status per adapter (working / error / rate-limited)
+    Service-->>UI: source list with status, last success time, and error description
+    UI-->>User: show adapter health per source (AC-12)
+
+    Note over User,Store: Postcondition: Job Seeker sees each adapter status, the time of its last successful run, and the error description when it failed
+```
+
+**Flow 6: Master CV maintenance**
+
+```mermaid
+sequenceDiagram
+    actor User as Job Seeker
+    participant UI as Web Dashboard
+    participant Service as Backend API
+    participant Store as PostgreSQL
+
+    Note over User,Store: Precondition: Job Seeker opens the Master CV section
+
+    User->>UI: open Master CV section
+    UI->>Service: get current Master CV
+    Service->>Store: query Master CV (latest version)
+    Store-->>Service: Master CV data
+    Service-->>UI: Master CV content
+    UI-->>User: show current Master CV
+
+    User->>UI: upload new file or edit content
+    UI->>Service: save Master CV
+
+    alt content is empty or file format is unsupported
+        Service-->>UI: validation error
+        UI-->>User: show what to fix; block save
+    else content is valid
+        Service->>Store: save new Master CV version
+        Note over Service,Store: persists Master CV (new version)
+        Store-->>Service: saved
+        Service-->>UI: confirmation
+        UI-->>User: show confirmation (AC-14)
+    end
+
+    Note over User,Store: Postcondition: Master CV is updated; all future document generation uses the new version
+    Note over Service,Store: AC-06: Master CV is read-only for all automated processes. The service layer enforces this — AI code paths receive a read-only handle. No separate runtime flow is needed.
+```
+
+**Flow 7: Application tracking and duplicate guard**
+
+```mermaid
+sequenceDiagram
+    actor User as Job Seeker
+    participant UI as Web Dashboard
+    participant Service as Backend API
+    participant Store as PostgreSQL
+
+    Note over User,Store: Precondition: Job Seeker opens the Applications section
+
+    User->>UI: open Applications section
+    UI->>Service: get all applications
+    Service->>Store: query applications with job info, status, and submission date
+    Store-->>Service: application list
+    Service-->>UI: application list sorted by status and date
+    UI-->>User: show application history with statuses (US-07)
+
+    User->>UI: request new Application for a job
+    UI->>Service: create Application for job
+    Service->>Store: query existing Application for this job
+
+    alt Applied Application already exists for this job
+        Store-->>Service: existing Applied Application with submission date
+        Service-->>UI: conflict — Application ID and submission date
+        UI-->>User: show existing Applied Application; block creation (AC-08)
+    else no Applied Application for this job
+        Store-->>Service: no conflict
+        Service->>Store: create Application (status: Draft)
+        Note over Service,Store: persists Application (Draft)
+        Store-->>Service: new Application
+        Service-->>UI: Application created
+        UI-->>User: show new Application in Draft state
+    end
+
+    Note over User,Store: Postcondition: application history is current; no duplicate Applied Applications exist for the same job
+```
+
+**Flow 8: Job listing — AI Provider unavailable**
+
+```mermaid
+sequenceDiagram
+    participant Worker as Background Worker
+    participant AIProvider as AI Provider
+    participant Store as PostgreSQL
+    actor User as Job Seeker
+    participant UI as Web Dashboard
+    participant Service as Backend API
+
+    Note over Worker,AIProvider: Async background: Worker tries to score scraped jobs
+
+    Worker->>AIProvider: score job (job text and skills)
+    AIProvider-->>Worker: error (timeout or connection failure)
+    Note over Worker,AIProvider: Retry: 3 attempts with exponential backoff
+    Worker->>Store: save scoring_status = unavailable for affected jobs
+    Note over Worker,Store: persists Job (scoring status)
+
+    Note over User,Service: Sync: Job Seeker opens job list
+
+    User->>UI: open job list
+    UI->>Service: get jobs with Search Profile filters
+    Service->>Store: query jobs (some with scores, some without)
+    Store-->>Service: job list with scoring_status per job
+    Service-->>UI: job list; flag AI scoring as temporarily unavailable
+    UI-->>User: show jobs without AI scores; notify that AI scoring is temporarily unavailable (AC-11)
+
+    Note over User,Store: Postcondition: Job Seeker can browse jobs; unscored jobs show no score until AI Provider recovers
+```
+
+**Flow 9: Document generation — stale job warning**
+
+```mermaid
+sequenceDiagram
+    actor User as Job Seeker
+    participant UI as Web Dashboard
+    participant Service as Backend API
+    participant Store as PostgreSQL
+
+    Note over User,Store: Precondition: Job Seeker selects a job for document generation
+
+    User->>UI: select job, request document generation
+    UI->>Service: generate documents for job
+    Service->>Store: query job with last_updated_from_source timestamp
+    Store-->>Service: job data with last_updated_from_source
+
+    alt job not updated from source for more than 7 days
+        Service-->>UI: staleness warning — days since last update and source URL
+        UI-->>User: warn that job may be outdated; suggest checking source; offer to proceed or cancel (AC-10)
+
+        alt User cancels
+            User->>UI: cancel
+            UI-->>User: return to job list
+        else User proceeds
+            User->>UI: confirm and proceed
+            UI->>Service: generate documents (confirmed stale)
+            Note over Service,Store: continues as in Flow 2 (CV generation and approval)
+        end
+    else job updated within 7 days
+        Service-->>UI: job is current; proceed to generation
+        Note over Service,Store: continues as in Flow 2 (CV generation and approval)
+    end
+
+    Note over User,Store: Postcondition: Job Seeker either acknowledged the staleness warning or is working with a current job
+```
+
+**Flagged items (for design and data-model):**
+
+- Flow 4 needs a `last_processed_hash` column per Job Source to support idempotency across scraping runs. Flag for `data-model`.
+- Flow 8 needs a `scoring_status` column on the Job entity. Flag for `data-model`.
+- Flow 9 needs a `last_updated_from_source` timestamp column on the Job entity. Flag for `data-model`.
+- AC-07 (US-06) — Browser Autofill (Chrome Extension) is not in MVP scope (spec §3). The five-state machine (ADR-0008) enforces the Approved guard as a structural invariant. No runtime flow for MVP.
+
 ## 7. Deployment view
 
 Система працює локально на macOS через Docker Compose. Чотири контейнери: Backend API (FastAPI), Background Worker (APScheduler + Playwright), Web Dashboard (React SPA через nginx), PostgreSQL. LM Studio працює на хост-машині macOS, доступний через `host.docker.internal`. Один користувач, горизонтальне масштабування не потрібне.

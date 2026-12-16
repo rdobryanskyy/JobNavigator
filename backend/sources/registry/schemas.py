@@ -39,6 +39,31 @@ class JobSourceUpdate(BaseModel):
     adapter_type: str | None = None
     url: str | None = None
     schedule: str | None = None
+    is_enabled: bool | None = None
+
+    @field_validator("url")
+    @classmethod
+    def url_must_not_be_empty(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("url must not be empty (AC-04)")
+        return v
+
+    @field_validator("adapter_type")
+    @classmethod
+    def adapter_type_must_be_supported(cls, v: str | None) -> str | None:
+        if v is not None and v not in SUPPORTED_ADAPTER_TYPES:
+            raise ValueError(
+                f"adapter_type '{v}' is not supported. "
+                f"Supported types: {sorted(SUPPORTED_ADAPTER_TYPES)}"
+            )
+        return v
+
+
+class JobSourcePage(BaseModel):
+    items: list["JobSourceResponse"]
+    has_next: bool = False
+    has_prev: bool = False
+    next_cursor: str | None = None
 
 
 class JobSourceEnableRequest(BaseModel):

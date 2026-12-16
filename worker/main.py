@@ -24,7 +24,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("jobnavigator.worker")
 
 _ADAPTER_REGISTRY = {
-    "arbeitsagentur": ArbeitsagenturAdapter(),
+    "arbeitsagentur": ArbeitsagenturAdapter,
 }
 
 _SCORING_CRON = SCRAPE_SCHEDULE_CRON or "*/15 * * * *"
@@ -56,7 +56,10 @@ def main() -> None:
 
     with _make_conn() as conn:
         source_repo = SourceRepository(conn)
-        dedup = DeduplicationService(job_repo=JobRepository(conn))
+        dedup = DeduplicationService(
+            job_repo=JobRepository(conn),
+            source_repo=source_repo,
+        )
         scraping = ScrapingScheduler(
             scheduler=scheduler,
             source_repo=source_repo,

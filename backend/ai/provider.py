@@ -43,8 +43,8 @@ class AIProvider:
     def __init__(
         self,
         *,
-        cloud_provider: "CloudAIProvider | None",
-        local_provider: "LocalAIProvider | None",
+        cloud_provider: "CloudAIProvider | None" = None,
+        local_provider: "LocalAIProvider | None" = None,
     ) -> None:
         self._cloud = cloud_provider
         self._local = local_provider
@@ -88,9 +88,9 @@ class AIProvider:
         """
         if self._local is not None:
             return self._local.generate(prompt=prompt, context=context)
-        if self._cloud is not None:
-            return self._cloud.generate(prompt=prompt, context=context)
+        # Cloud fallback removed: spec §6.1 requires Master CV (PII) to stay
+        # on the local machine. Only the local AI provider generates documents.
         raise ValueError(
-            "No AI provider configured for document generation. "
+            "No local AI provider configured for document generation. "
             "Set LOCAL_AI_BASE_URL and LOCAL_AI_MODEL in .env."
         )

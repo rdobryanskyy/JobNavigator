@@ -36,8 +36,8 @@ class ScrapingScheduler:
         """Read enabled sources from the DB and register each in APScheduler (AC-12)."""
         sources = self._source_repo.list_enabled()
         for source in sources:
-            adapter = self._adapters.get(source["adapter_type"])
-            if adapter is None:
+            adapter_cls = self._adapters.get(source["adapter_type"])
+            if adapter_cls is None:
                 logger.warning(
                     "No adapter for adapter_type=%s (source_id=%s). Skipping.",
                     source["adapter_type"],
@@ -49,6 +49,7 @@ class ScrapingScheduler:
             minute, hour = cron_expr[0], cron_expr[1]
             day, month, day_of_week = cron_expr[2], cron_expr[3], cron_expr[4]
 
+            adapter = adapter_cls(source)
             self._scheduler.add_job(
                 self._run_source,
                 "cron",

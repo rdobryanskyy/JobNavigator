@@ -53,12 +53,15 @@ def client():
 
 class TestGetSources:
     def test_get_sources_returns_list_with_health_fields(self, client):
+        """AC-12: GET /api/sources returns a pagination envelope with health fields."""
         tc, _ = client
         response = tc.get("/api/sources")
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 1
-        source = data[0]
+        # Response is now a pagination envelope (finding #20).
+        assert "items" in data
+        assert len(data["items"]) == 1
+        source = data["items"][0]
         assert "health_status" in source    # AC-12
         assert "last_success_at" in source  # AC-12
         assert "last_error" in source       # AC-12

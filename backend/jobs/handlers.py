@@ -12,14 +12,13 @@ from backend.jobs.schemas import JobListResponse, JobResponse
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
-
-def _get_engine():
-    return create_engine(DATABASE_URL)
+# Module-level engine — created once per process, not per request (#13).
+_engine = create_engine(DATABASE_URL)
 
 
 def get_job_repo() -> JobRepository:
     """Dependency: return a JobRepository connected to the app DB."""
-    with _get_engine().connect() as conn:
+    with _engine.connect() as conn:
         yield JobRepository(conn)
         conn.commit()
 

@@ -1,9 +1,11 @@
 """FastAPI entry point for JobNavigator DE."""
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from backend.api.errors import APIError
 from backend.applications.handlers import router as applications_router
 from backend.documents.handlers import router as documents_router
 from backend.jobs.handlers import router as jobs_router
@@ -26,6 +28,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(APIError)
+async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
+    """Return errors in the OpenAPI Error schema format (AC-04, AC-08, AC-10)."""
+    body: dict = {"code": exc.code, "message": exc.message}
+    if exc.details is not None:
+        body["details"] = exc.details
+    return JSONResponse(status_code=exc.status_code, content=body)
 
 
 app.include_router(sources_router)

@@ -36,3 +36,6 @@ class JobListResponse(BaseModel):
     items: list[JobResponse]
     ai_scoring_unavailable: bool
     total: int
+    has_next: bool = False
+    has_prev: bool = False
+    next_cursor: Optional[str] = None

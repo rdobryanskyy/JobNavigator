@@ -86,5 +86,5 @@ class TestLocalGeneration:
     def test_no_local_provider_raises_on_generation(self):
         """When no local provider is configured, generation raises ValueError."""
         svc = AIProvider(cloud_provider=None, local_provider=None)
-        with pytest.raises(ValueError, match="No AI provider configured"):
+        with pytest.raises(ValueError, match="No local AI provider configured"):
             svc.generate_document(prompt="...", context={})

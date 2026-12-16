@@ -17,6 +17,7 @@ class ApplicationResponse(BaseModel):
     job_id: int
     status: str
     notes: Optional[str] = None
+    stale_job_acknowledged: bool = False
     submitted_at: Optional[datetime.datetime] = None
     created_at: Optional[datetime.datetime] = None
     updated_at: Optional[datetime.datetime] = None
