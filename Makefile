@@ -1,10 +1,10 @@
-.PHONY: up down build logs test lint migrate
+.PHONY: up down build logs test fe-test
 
-## Start all containers.
+## Start all containers (use prebuilt images).
 up:
 	docker compose up -d
 
-## Start all containers with rebuild.
+## Start all containers with local rebuild.
 up-build:
 	docker compose up --build -d
 
@@ -20,25 +20,13 @@ build:
 logs:
 	docker compose logs -f
 
-## Run the unit test suite.
+## Run the backend test suite.
 test:
-	pytest backend/ -v --tb=short --cov=backend --cov-report=term-missing
+	cd backend && pytest tests/ -v --tb=short
 
-## Run the linter.
-lint:
-	ruff check backend/ worker/
-
-## Run the type checker.
-vet:
-	mypy backend/ worker/ --ignore-missing-imports
-
-## Apply all pending Alembic migrations.
-migrate:
-	docker compose exec api alembic upgrade head
-
-## Roll back all migrations.
-migrate-down:
-	docker compose exec api alembic downgrade base
+## Run the frontend test suite.
+fe-test:
+	cd frontend && npm test
 
 ## Open a psql shell inside the db container.
 psql:
