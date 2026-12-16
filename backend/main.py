@@ -4,6 +4,8 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.sources.registry.handlers import router as sources_router
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("jobnavigator")
 
@@ -20,6 +22,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+app.include_router(sources_router)
 
 
 @app.get("/health")
