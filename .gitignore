@@ -1,2 +1,29 @@
+# SDD local settings
 .claude/*.local.md
 .worktrees/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.env
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Docker
+data/
+
+# macOS
+.DS_Store
