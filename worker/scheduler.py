@@ -90,12 +90,9 @@ class ScrapingScheduler:
             logger.info("source_id=%s scraped %d jobs.", source_id, len(jobs))
         except Exception as exc:
             logger.error("source_id=%s scraping failed: %s", source_id, exc)
-            self._source_repo.update_health(
+            # update_health_error keeps last_success_at unchanged (finding #17, AC-12).
+            self._source_repo.update_health_error(
                 source_id,
-                health_status="error",
                 last_run_at=datetime.datetime.now(datetime.timezone.utc),
-                last_success_at=None,
                 last_error=str(exc),
-                success_rate=None,
-                last_processed_hash=None,
             )

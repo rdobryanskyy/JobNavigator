@@ -78,11 +78,19 @@ class TestScrapingScheduler:
         assert call_kwargs.get("health_status") == "working"
 
     def test_run_source_records_error_health_on_failure(self):
-        """AC-12: health_status is set to error when the adapter raises."""
+        """AC-12: update_health_error is called when the adapter raises (finding #17).
+
+        update_health_error preserves last_success_at; it does not reset it to None.
+        """
         self.mock_adapter.search.side_effect = RuntimeError("network error")
         self.sched._run_source(SAMPLE_SOURCE, self.mock_adapter)
-        call_kwargs = self.mock_source_repo.update_health.call_args.kwargs
-        assert call_kwargs.get("health_status") == "error"
+        # Must call update_health_error, NOT update_health, to preserve last_success_at.
+        self.mock_source_repo.update_health_error.assert_called_once()
+        call_kwargs = self.mock_source_repo.update_health_error.call_args.kwargs
+        assert "last_error" in call_kwargs
+        assert "network error" in call_kwargs["last_error"]
+        # update_health must NOT be called on the error path.
+        self.mock_source_repo.update_health.assert_not_called()
 
 
 class TestScoringQueue:

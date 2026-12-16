@@ -46,8 +46,11 @@ def trace_facts(
         kws = _keywords(sentence)
         if not kws:
             continue
-        # Sentence is "traceable" if any significant keyword appears in Master CV.
-        traceable = any(kw in master_lower for kw in kws)
+        # Sentence is "traceable" when at least 2 significant keywords appear in
+        # the Master CV. A single-keyword match is too weak and produces false
+        # positives (finding #18, AC-02, AC-06).
+        overlap_count = sum(1 for kw in kws if kw in master_lower)
+        traceable = overlap_count >= 2
         if traceable:
             fact_sources[sentence] = "Master CV"
         else:

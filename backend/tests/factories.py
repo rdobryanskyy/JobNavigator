@@ -128,6 +128,7 @@ class ApplicationFactory:
             "job_id": cls._counter,
             "status": "draft",
             "notes": None,
+            "stale_job_acknowledged": False,
             "submitted_at": None,
             "created_at": EPOCH,
             "updated_at": EPOCH,
