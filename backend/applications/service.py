@@ -48,6 +48,10 @@ class ApplicationService:
         self._app_repo = app_repo
         self._doc_repo = doc_repo
 
+    def list_all(self) -> list[dict]:
+        """Return all applications sorted by status and date."""
+        return self._app_repo.list_all()
+
     def create(self, *, job_id: int, notes: str | None = None) -> dict:
         """Create a Draft Application for the given job.
 
