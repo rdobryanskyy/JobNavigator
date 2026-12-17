@@ -19,7 +19,8 @@ The system must extract structured Signal (category + normalized_value) from fre
 
 ## Decision drivers
 
-- QG-3: signal extraction latency ≤ 30 s p95 — a separate call has its own timeout and retry, independent of scoring.
+- QG-3 (reliability): graceful degradation when LLM fails — a separate call path isolates the fallback (save as note) from scoring.
+- QG-4: signal extraction latency ≤ 30 s p95 — a separate call has its own timeout and retry, independent of scoring.
 - QG-1: feedback save latency ≤ 200 ms — the save itself is synchronous (DB write). The LLM call runs after the save returns.
 - AC-09/AC-15: graceful degradation when LLM fails — a separate call path makes the fallback (save as note) simpler.
 - Existing scorer prompt is 1000+ tokens and uses prompt caching — a signal extraction prompt is smaller and has different structure.

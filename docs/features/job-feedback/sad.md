@@ -35,7 +35,7 @@ target_surfaces: [backend-service, web-frontend]
 **Technical.**
 - Python 3.12, FastAPI 0.136.3
 - SQLAlchemy 2.0.36, PostgreSQL 16
-- React 18.3.1, Vite 6.0.7, React Router 7.1.1
+- React 18.3.1, Vite 6.0.7, react-router-dom 7.1.1
 - LLM: unified client (`llm_client.py`) — LM Studio, Claude, OpenAI, Ollama, OpenRouter
 - Docker Compose deployment
 
@@ -264,10 +264,20 @@ The ADR files are in `docs/features/job-feedback/adr/NNNN-<title>.md`.
 - **Then:** throughput ≥ 100 jobs/sec
 - **How verify:** Integration test with 1000 synthetic jobs; measure wall-clock time; must complete in ≤ 10 sec
 
-**QG-3. Latency — signal extraction (LLM)**
+**QG-3. Reliability — LLM graceful degradation**
+- **When:** LLM Provider is not available (timeout or connection error) during signal extraction
+- **Then:** System saves feedback as a text note on the job (AC-09/AC-15). No data loss. Job Seeker sees a clear message
+- **How verify:** Integration test: mock LLM to return timeout; assert feedback row exists with note; assert no Signal rows created
+
+**QG-4. Latency — signal extraction (LLM)**
 - **When:** System extracts signals from feedback text via LLM
 - **Then:** p95 response time ≤ 30 s
 - **How verify:** Logging via llm_logger.py; monitor LLM call duration in production
+
+**QG-5. Latency — My Signals screen load**
+- **When:** Job Seeker opens the "My Signals" screen
+- **Then:** p95 response time ≤ 300 ms
+- **How verify:** Unit test on route handler with timing assertion; production logging of response time
 
 ## 11. Risks and technical debt
 
@@ -276,8 +286,8 @@ The ADR files are in `docs/features/job-feedback/adr/NNNN-<title>.md`.
 | LLM extraction accuracy may be low for vague feedback | Medium | AC-09: save as note when extraction fails; prompt engineering over time | Tech Lead |
 | Text-based signal matching may produce false positives | Medium | User can disable inaccurate signals via My Signals screen | Tech Lead |
 | Prompt injection via user-authored feedback text | Medium | Reuse cv_scorer.py prompt fence; pass feedback as user message, not system prompt | Tech Lead |
-| Open architectural decision: batch re-score frequency | Open question | Resolve before tasks; default: daily 02:00 UTC + manual trigger (spec §8 OQ) | Tech Lead, due: before sdd:tasks |
-| Open architectural decision: extract from Application.notes or new feedback only | Open question | Resolve before tasks; default: new feedback only (spec §8 OQ) | Tech Lead, due: before sdd:tasks |
+| Resolved: batch re-score frequency = daily 02:00 UTC + manual trigger | Low | Resolved during design (spec §8 default accepted). Re-evaluate after 30 days of use | Tech Lead |
+| Resolved: extract only from new feedback, not Application.notes | Low | Resolved during design (spec §8 default accepted). Revisit if users request | Tech Lead |
 
 **Accepted debt (acceptable in v1, plan to fix later):**
 - Dedup via exact match only on (category, normalized_value) — no fuzzy matching in v1.
