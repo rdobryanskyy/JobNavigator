@@ -135,7 +135,7 @@ _CARD_SELECTORS = [
     "div[class*='stellenanzeige']", "article[class*='result']",
     "div[class*='job-listing']", "div[class*='JobTeaser']",
     "a[class*='job-card']", "div[class*='job-card']",
-    "a[class*='js-job-ad']",
+    "a[class*='js-job-ad']", "a.job[href*='/jobs/']",
 ]
 _COMPANY_SELECTORS = [
     "[class*='company']", "[class*='employer']",
@@ -266,7 +266,7 @@ async def _karrieresprung_list(
 ) -> list[dict]:
     """Scrape karrieresprung.de — jobs live in ``section.jobs-list`` <a> cards."""
     term = term_of(search) or "IT"
-    url = f"https://www.karrieresprung.de/jobs/?q={urllib.parse.quote_plus(term)}"
+    url = f"https://www.karrieresprung.de/jobs/?search={urllib.parse.quote_plus(term)}"
     html = await _fetch_html(url)
     soup = BeautifulSoup(html, "lxml")
     jobs_list = soup.select_one("section.jobs-list")
@@ -564,7 +564,7 @@ GERMAN_BOARDS: dict[str, Board] = {
     ),
     "kalaydo": _pw_board(
         "Kalaydo",
-        "https://www.kalaydo.de/jobboerse/stellenangebote/k/{slug}/",
+        "https://www.kalaydo.de/jobboerse/stellenangebote/?keyword={term}",
         "kalaydo",
     ),
     "jobs_de": _pw_board(
@@ -574,7 +574,7 @@ GERMAN_BOARDS: dict[str, Board] = {
     ),
     "jobstairs": _pw_board(
         "JobStairs",
-        "https://www.jobstairs.de/de/jobs?q={term}",
+        "https://www.jobstairs.de/de/jobs?search={term}",
         "jobstairs",
     ),
     "yourfirm": _pw_board(
@@ -584,7 +584,7 @@ GERMAN_BOARDS: dict[str, Board] = {
     ),
     "backinjob": _pw_board(
         "BackInJob",
-        "https://www.backinjob.de/",
+        "https://www.backinjob.de/jobsuche.html?a=V&s[]={term}",
         "backinjob",
     ),
     "stellenanbieter": _pw_board(
@@ -607,18 +607,18 @@ GERMAN_BOARDS: dict[str, Board] = {
     ),
     "stellenmarkt_1a": _pw_board(
         "1A-Stellenmarkt",
-        "https://www.1a-stellenmarkt.de/jobs/suche/?q={term}",
+        "https://www.1a-stellenmarkt.de/stellenangebote/?q={term}",
         "stellenmarkt_1a",
     ),
     # --- Niche / industry boards ---
     "hotelcareer": _pw_board(
         "Hotelcareer",
-        "https://www.hotelcareer.de/jobs?q={term}",
+        "https://www.hotelcareer.de/jobs/stellenangebote?was={term}",
         "hotelcareer",
     ),
     "bankjob": _pw_board(
         "BankJob",
-        "https://www.bankjob.de/",
+        "https://www.bankjob.de/job-index/stellenangebote/?q={term}",
         "bankjob",
     ),
     "ibusiness": _pw_board(
