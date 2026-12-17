@@ -102,6 +102,17 @@ def _flatten_resume(json_data: dict) -> str:
             tail = " ".join(x for x in (loc, years) if x)
             parts.append(f"{degree} — {school}, {tail}".strip(" —,"))
 
+    languages = json_data.get("languages") or []
+    if languages:
+        parts.append("## Languages")
+        for lang in languages:
+            if not isinstance(lang, dict):
+                parts.append(str(lang))
+                continue
+            name = lang.get("language", "")
+            level = lang.get("level", "")
+            parts.append(f"{name} — {level}".strip(" —") if level else name)
+
     projects = json_data.get("projects") or []
     if projects:
         parts.append("## Projects")

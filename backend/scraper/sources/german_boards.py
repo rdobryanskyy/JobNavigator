@@ -501,6 +501,134 @@ async def _stepstone_board_list(
     return out
 
 
+# --- Jobware board (JS-rendered SPA, requires explicit wait + DOM extraction) -
+
+async def _jobware_list(
+    _client: httpx.AsyncClient, search: Search, limit: int
+) -> list[dict]:
+    """Scrape jobware.de — Next.js SPA, job cards render after JS execution."""
+    term = term_of(search) or "IT"
+    slug = re.sub(r"[^a-z0-9]+", "-", term.lower()).strip("-")
+    url = f"https://www.jobware.de/jobs--fuer-{slug}"
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        )
+        try:
+            ctx = await browser.new_context(
+                user_agent=_UA, locale="de-DE",
+                extra_http_headers={"Accept-Language": "de-DE,de;q=0.9"},
+            )
+            page = await ctx.new_page()
+            page.set_default_timeout(_TIMEOUT_MS)
+            page.set_default_navigation_timeout(_NAV_TIMEOUT_MS)
+            resp = await page.goto(url, wait_until="domcontentloaded")
+            if resp and resp.status >= 400:
+                raise BoardError(f"Jobware returned HTTP {resp.status}.")
+            # Wait for job cards to render.
+            try:
+                await page.wait_for_selector("article.card", timeout=10_000)
+            except Exception:
+                pass
+            html = await page.content()
+        finally:
+            await browser.close()
+
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    for card in soup.select("article.card")[:limit]:
+        title_el = card.select_one("div.job-card__title-wrapper, h2, h3, h4")
+        if not title_el:
+            continue
+        title = title_el.get_text(strip=True)
+        if len(title) < 3:
+            continue
+        company_el = card.select_one("span.job-card__advertiser-name, div.job-card__advertiser")
+        company = company_el.get_text(strip=True)[:100] if company_el else "Unknown"
+        link_el = card.find("a", href=re.compile(r"^/job/"))
+        if not link_el:
+            continue  # skip non-job cards (newsletter sign-up, ads)
+        href = link_el["href"]
+        if not href.startswith("http"):
+            href = f"https://www.jobware.de{href}"
+        rows.append(make_row(
+            title=title[:200],
+            company=company,
+            url=href,
+            ref=href,
+        ))
+    return rows
+
+
+# --- Monster board (stealth Playwright: bypasses bot detection) -------------
+
+_STEALTH_SCRIPT = (
+    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+    "Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3]});"
+    "Object.defineProperty(navigator, 'languages', {get: () => ['de-DE', 'de', 'en-US']});"
+)
+_MONSTER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+
+
+async def _monster_list(
+    _client: httpx.AsyncClient, search: Search, limit: int
+) -> list[dict]:
+    """Scrape Monster.com with stealth Playwright to bypass bot detection."""
+    term = term_of(search) or "IT"
+    url = (
+        "https://www.monster.com/jobs/search"
+        f"?q={urllib.parse.quote_plus(term)}&where=Deutschland"
+    )
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--disable-blink-features=AutomationControlled",
+            ],
+        )
+        try:
+            ctx = await browser.new_context(
+                user_agent=_MONSTER_UA,
+                locale="de-DE",
+                extra_http_headers={
+                    "Accept-Language": "de-DE,de;q=0.9,en-US;q=0.8",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                },
+                viewport={"width": 1280, "height": 800},
+            )
+            await ctx.add_init_script(_STEALTH_SCRIPT)
+            page = await ctx.new_page()
+            page.set_default_timeout(_TIMEOUT_MS)
+            page.set_default_navigation_timeout(_NAV_TIMEOUT_MS)
+            resp = await page.goto(url, wait_until="domcontentloaded")
+            if resp and resp.status == 429:
+                raise BoardError("Monster rate-limited (HTTP 429).")
+            if resp and resp.status >= 400:
+                raise BoardError(f"Monster returned HTTP {resp.status}.")
+            try:
+                await page.wait_for_load_state("networkidle", timeout=10_000)
+            except Exception:
+                pass
+            html = await page.content()
+        finally:
+            await browser.close()
+
+    jsonld = _extract_jsonld(html)
+    if jsonld:
+        rows = [_normalize_jsonld(j, url, "monster") for j in jsonld]
+    else:
+        rows = _extract_html_jobs(html, url, "monster")
+    rows = [r for r in rows if not too_old(r, search.hours_old)]
+    return rows[:limit]
+
+
 # --- Board definitions (Playwright-backed) ----------------------------------
 
 def _pw_board(label: str, url: str, key: str) -> Board:
@@ -533,10 +661,9 @@ GERMAN_BOARDS: dict[str, Board] = {
         "https://www.xing.com/jobs/search/ki?keywords={term}&location=Deutschland",
         "xing",
     ),
-    "jobware": _pw_board(
-        "Jobware",
-        "https://www.jobware.de/jobs?q={term}",
-        "jobware",
+    "jobware": Board(
+        label="Jobware",
+        listing=_jobware_list,
     ),
     "kimeta": Board(
         label="Kimeta",
@@ -581,6 +708,10 @@ GERMAN_BOARDS: dict[str, Board] = {
         "Yourfirm",
         "https://www.yourfirm.de/suche/?query={term}",
         "yourfirm",
+    ),
+    "monster": Board(
+        label="Monster",
+        listing=_monster_list,
     ),
     "backinjob": _pw_board(
         "BackInJob",

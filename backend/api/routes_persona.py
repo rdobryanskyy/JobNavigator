@@ -159,7 +159,7 @@ def _contact_from_header(header: dict) -> dict:
 _CONTENT_DEFAULTS = (
     ("header", {"name": "", "contact_items": []}),
     ("summary", ""), ("experience", []), ("skills", {}),
-    ("education", []), ("projects", []), ("publications", []),
+    ("education", []), ("languages", []), ("projects", []), ("publications", []),
 )
 
 
@@ -217,6 +217,7 @@ def _import_summary(contact: dict, content: dict, source: str) -> dict:
         "bullets": bullets,
         "skill_groups": len(content.get("skills") or {}),
         "education": len(content.get("education") or []),
+        "languages": len(content.get("languages") or []),
         "projects": len(content.get("projects") or []),
         "contact_items": len(contact),
         "source": source,

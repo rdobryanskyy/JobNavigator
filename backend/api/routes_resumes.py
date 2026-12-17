@@ -294,7 +294,7 @@ def _load_template_fonts(fonts_dir_str: str) -> dict:
 
 # The sections a new résumé has (frontend ResumeSections.jsx EMPTY): what a template may read.
 _EMPTY_RESUME = {"header": {"name": "", "contact_items": []}, "summary": "", "experience": [],
-                 "skills": {}, "education": [], "projects": [], "publications": []}
+                 "skills": {}, "education": [], "languages": [], "projects": [], "publications": []}
 
 
 def _render_html(json_data: dict, template_name: str, page_format: str) -> str:
@@ -1620,8 +1620,8 @@ def _docx_href(url) -> Optional[str]:
 
 def _build_docx(json_data: dict, fmt: str, footer_text: str = "") -> bytes:
     """An editable, template-neutral Word résumé from the résumé's JSON sections, in the
-    PDF templates' order: header, summary, experience, skills, education, projects,
-    publications."""
+    PDF templates' order: header, summary, experience, skills, education, languages,
+    projects, publications."""
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -1744,6 +1744,15 @@ def _build_docx(json_data: dict, fmt: str, footer_text: str = "") -> bytes:
             row(education.get("school") or "", education.get("location") or "")
             if education.get("degree"):
                 runs(doc.add_paragraph(), education["degree"])
+    if items("languages"):
+        doc.add_heading("Languages", level=2)
+        lang_parts = []
+        for lang in items("languages"):
+            name = lang.get("language") or ""
+            level = lang.get("level") or ""
+            lang_parts.append(f"{name} — {level}" if level else name)
+        if lang_parts:
+            runs(doc.add_paragraph(), ", ".join(lang_parts))
     for key, title in (("projects", "Projects"), ("publications", "Publications")):
         if items(key):
             doc.add_heading(title, level=2)
@@ -1821,7 +1830,7 @@ async def parse_resume_pdf(pdf_bytes: bytes, db: Session) -> dict:
     if len(extracted_text.strip()) < 50:
         raise HTTPException(status_code=422, detail="Could not extract enough text from PDF. It may be image-based.")
 
-    schema_example = '{"header":{"name":"","contact_items":[{"text":"location"},{"text":"email","url":"mailto:email"},{"text":"LinkedIn","url":"linkedin.com/in/..."},{"text":"phone"}]},"summary":"","experience":[{"company":"","title":"","location":"","date":"","description":"","bullets":[]}],"skills":{},"education":[{"school":"","location":"","degree":""}],"projects":[],"publications":[]}'
+    schema_example = '{"header":{"name":"","contact_items":[{"text":"location"},{"text":"email","url":"mailto:email"},{"text":"LinkedIn","url":"linkedin.com/in/..."},{"text":"phone"}]},"summary":"","experience":[{"company":"","title":"","location":"","date":"","description":"","bullets":[]}],"skills":{},"education":[{"school":"","location":"","degree":""}],"languages":[{"language":"","level":""}],"projects":[],"publications":[]}'
 
     system_prompt = "You are a resume parser. Extract structured data from resume text. Return ONLY valid JSON, no markdown fences."
     user_prompt = (

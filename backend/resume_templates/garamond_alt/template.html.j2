@@ -284,6 +284,18 @@ ul.bullets li::before {
   </div>
   {% endif %}
 
+  <!-- Languages -->
+  {% if languages %}
+  <div class="section">
+    <div class="section-title">Languages</div>
+    <div style="display: flex; flex-wrap: wrap; gap: 4px 20px;">
+      {% for lang in languages %}
+      <span>{{ lang.language }}{% if lang.level %} — {{ lang.level }}{% endif %}</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
   {% if projects %}
   <div class="section">
     <div class="section-title">Projects</div>

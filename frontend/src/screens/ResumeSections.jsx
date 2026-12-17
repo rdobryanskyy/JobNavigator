@@ -4,7 +4,7 @@
 // Real data is looser than the EMPTY skeleton (unknown keys, missing sections). Every mutation
 // goes through mutate(), which deep-clones and writes one path, so unknown keys survive.
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
-import { Band, Card, DashedAdd, Helper, Input, Label, MoveArrows, RemoveLink, RemoveX, SectionHead, Switch, Textarea } from '../ui'
+import { Band, Card, DashedAdd, Helper, Input, Label, MoveArrows, RemoveLink, RemoveX, SectionHead, Select, Switch, Textarea } from '../ui'
 
 // The résumé sections' add-line IS ui.jsx's DashedAdd (accent ink · 1px dashed
 // --dashadd-border · r6 · 11.5 · h28, `big` = 32/12/500) — re-exported under the
@@ -19,8 +19,8 @@ export const kb = (fn, role = 'button') => ({
   role,
   onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(e) } },
 })
-export const EMPTY = { header: { name: '', contact_items: [] }, summary: '', experience: [], skills: {}, education: [], projects: [], publications: [] }
-export const SECTION_ORDER = ['Header', 'Summary', 'Experience', 'Skills', 'Education', 'Projects', 'Publications']
+export const EMPTY = { header: { name: '', contact_items: [] }, summary: '', experience: [], skills: {}, education: [], projects: [], publications: [], languages: [] }
+export const SECTION_ORDER = ['Header', 'Summary', 'Experience', 'Skills', 'Education', 'Languages', 'Projects', 'Publications']
 // The résumé editor's sections: the page footer needs a job's title and company, so only a
 // job-linked tailored copy gets the 'Settings' section (never a base, a freeform tailor or Persona).
 export const resumeSectionNames = (doc) => (doc && !doc.is_base && doc.job_id ? [...SECTION_ORDER, 'Settings'] : SECTION_ORDER)
@@ -30,6 +30,7 @@ export const sectionCounts = (data) => ({
   Experience: data.experience?.length || 0,
   Skills: Object.keys(data.skills || {}).length,
   Education: data.education?.length || 0,
+  Languages: data.languages?.length || 0,
   Projects: data.projects?.length || 0,
   Publications: data.publications?.length || 0,
 })
@@ -153,6 +154,7 @@ export function SectionEditor({ name, data, setField, mutate, baseData, emptyNot
     case 'Experience': return <ExperienceEditor emptyNote={emptyNote} data={data} setField={setField} mutate={mutate} baseExp={baseData?.experience} onRemoved={onRemoved} />
     case 'Skills': return <SkillsEditor emptyNote={emptyNote} data={data} mutate={mutate} baseSkills={baseData?.skills} onError={onError} onRemoved={onRemoved} />
     case 'Education': return <EducationEditor emptyNote={emptyNote} data={data} setField={setField} mutate={mutate} onRemoved={onRemoved} />
+    case 'Languages': return <LanguagesEditor emptyNote={emptyNote} data={data} setField={setField} mutate={mutate} onRemoved={onRemoved} />
     case 'Projects': return <ProjectsEditor emptyNote={emptyNote} data={data} setField={setField} mutate={mutate} onRemoved={onRemoved} />
     case 'Publications': return <PublicationsEditor emptyNote={emptyNote} data={data} setField={setField} mutate={mutate} onRemoved={onRemoved} />
     case 'Settings': return <SettingsEditor data={data} setField={setField} />
@@ -415,6 +417,30 @@ export function EducationEditor({ emptyNote, data, setField, mutate, onRemoved }
       ))}
       {(data.education || []).length === 0 && <EmptyState note={emptyNote} what="education" />}
       <DashedAdd big onClick={() => mutate((d) => { d.education = d.education || []; d.education.push({ school: '', location: '', degree: '' }) })}>+ Add education</DashedAdd>
+    </div>
+  )
+}
+const LANGUAGE_LEVELS = [['', '— Level'], ['A1', 'A1 – Beginner'], ['A2', 'A2 – Elementary'], ['B1', 'B1 – Intermediate'], ['B2', 'B2 – Upper intermediate'], ['C1', 'C1 – Advanced'], ['C2', 'C2 – Proficient'], ['native', 'Native']]
+export function LanguagesEditor({ emptyNote, data, setField, mutate, onRemoved }) {
+  const undoRemove = useUndoRemove(mutate, onRemoved)
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 9, paddingTop: 10 }}>
+      {(data.languages || []).map((l, i) => (
+        <Card key={i} style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+            <MicroField label="Language" value={l.language} onChange={(v) => setField(`languages.${i}.language`, v)} placeholder="e.g. German" />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <Label>Level</Label>
+              <Select value={l.level || ''} options={LANGUAGE_LEVELS} onPick={(v) => setField(`languages.${i}.level`, v)} placeholder="— Level" ariaLabel="Proficiency level" />
+            </div>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}><RemoveLink onClick={() => undoRemove('Removed language',
+            (d) => d.languages.splice(i, 1),
+            (d) => { d.languages = d.languages || []; d.languages.splice(i, 0, l) })} /></div>
+        </Card>
+      ))}
+      {(data.languages || []).length === 0 && <EmptyState note={emptyNote} what="languages" />}
+      <DashedAdd big onClick={() => mutate((d) => { d.languages = d.languages || []; d.languages.push({ language: '', level: '' }) })}>+ Add language</DashedAdd>
     </div>
   )
 }

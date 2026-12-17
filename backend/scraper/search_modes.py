@@ -24,8 +24,8 @@ GERMAN_BOARDS = (
     "arbeitsagentur", "indeed_de", "monster", "stepstone", "jobware",
     "xing", "kimeta", "metajob", "google_careers",
     "karrieresprung", "stellenanzeigen", "backinjob", "kalaydo", "jobs_de",
-    "jobstairs", "meinestadt", "stellenanbieter", "yourfirm", "aktuellejobs",
-    "finest_jobs", "jobsintown", "stellenmarkt_1a", "mapmeo",
+    "jobstairs", "stellenanbieter", "yourfirm", "aktuellejobs",
+    "finest_jobs", "jobsintown", "stellenmarkt_1a",
     "ibusiness", "ingenieurcenter", "bankjob", "chemie",
     "handwerkerjobs", "hotelcareer", "pharmajobs",
 )
