@@ -18,7 +18,7 @@ export const SEARCH_MODES = [
   { key: 'remote_rocketship', label: 'Remote Rocketship', badge: 'ROCKETSHIP', cls: 'sm-rocketship', extension: false, needsQuery: false, needsTerm: false, sources: [] },
   { key: 'linkedin_extension', label: 'LinkedIn Extension', badge: 'EXTENSION', cls: 'sm-extension', extension: true, needsQuery: false, needsTerm: false, sources: [] },
   { key: 'extension', label: 'Extension', badge: 'EXTENSION', cls: 'sm-extension', extension: true, needsQuery: false, needsTerm: false, sources: [] },
-  { key: 'german_boards', label: 'German Job Boards (DE)', badge: 'GERMAN DE', cls: 'sm-german', extension: false, needsQuery: false, needsTerm: false, sources: ['arbeitsagentur', 'stepstone', 'xing', 'kimeta'] },
+  { key: 'german_boards', label: 'German Job Boards (DE)', badge: 'GERMAN DE', cls: 'sm-german', extension: false, needsQuery: false, needsTerm: false, sources: ['arbeitsagentur', 'stepstone', 'xing', 'kimeta', 'karrieresprung', 'stellenanzeigen', 'jobstairs', 'yourfirm', 'aktuellejobs', 'finest_jobs', 'jobsintown', 'jobs_de', 'ingenieurcenter'] },
 ]
 
 const BY_KEY = Object.fromEntries(SEARCH_MODES.map((m) => [m.key, m]))

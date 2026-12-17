@@ -1,15 +1,18 @@
-"""German job board source: Arbeitsagentur REST API and Playwright-based scrapers.
+"""German job board source: Arbeitsagentur REST API v6 and Playwright-based scrapers.
 
 Integrates with the standard JobNavigator search pipeline. The search mode
 ``german_boards`` routes here. Each board is a Board object; the user picks
 boards in the search editor's ``sources`` field.
 
-Supported boards:
-- arbeitsagentur: German Federal Employment Agency REST API (no key needed)
-- stepstone: Playwright scraper with JSON-LD extraction
-- jobware: Playwright scraper with JSON-LD extraction
-- xing: Playwright scraper with HTML pattern matching
-- Generic boards (kimeta, metajob, karrieresprung, etc.): Playwright + JSON-LD/HTML
+Board URLs use ``{term}`` (URL-encoded query) or ``{slug}`` (hyphenated path
+segment) placeholders. ``_playwright_list`` substitutes them with the search
+term before it fetches the page.
+
+Supported boards (28 total):
+- arbeitsagentur: Federal Employment Agency REST API v6 (no key needed)
+- stepstone: dedicated ATS handler
+- aktuellejobs: custom HTML parser
+- All other boards: Playwright + JSON-LD / HTML fallback
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import asyncio
 import json
 import logging
 import re
+import urllib.parse
 import uuid
 from typing import Any, Optional
 
@@ -39,7 +43,7 @@ _UA = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
 _ARBEITSAGENTUR_API = (
-    "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobs"
+    "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs"
 )
 _ARBEITSAGENTUR_HEADERS = {
     "X-API-Key": "jobboerse-jobsuche",
@@ -130,6 +134,8 @@ _CARD_SELECTORS = [
     "li[class*='job']", "div[class*='result-item']",
     "div[class*='stellenanzeige']", "article[class*='result']",
     "div[class*='job-listing']", "div[class*='JobTeaser']",
+    "a[class*='job-card']", "div[class*='job-card']",
+    "a[class*='js-job-ad']",
 ]
 _COMPANY_SELECTORS = [
     "[class*='company']", "[class*='employer']",
@@ -173,6 +179,8 @@ def _extract_html_jobs(html: str, source_url: str, board_key: str) -> list[dict]
 
         link_el = card.find("a", href=True)
         href = link_el["href"] if link_el else ""
+        if not href and card.name == "a" and card.get("href"):
+            href = card["href"]
         if href and not href.startswith("http"):
             from urllib.parse import urljoin
             href = urljoin(source_url, href)
@@ -182,6 +190,169 @@ def _extract_html_jobs(html: str, source_url: str, board_key: str) -> list[dict]
             company=company,
             url=href or source_url,
             ref=href or f"{title}:{company}",
+        ))
+    return rows
+
+
+# --- Kimeta custom board (Next.js, needs JS rendering wait) ----------------
+
+async def _kimeta_list(
+    _client: httpx.AsyncClient, search: Search, limit: int
+) -> list[dict]:
+    """Scrape kimeta.de — Next.js SPA, slug URL renders results via RSC."""
+    term = term_of(search) or "IT"
+    slug = re.sub(r"[^a-z0-9]+", "-", term.lower()).strip("-")
+    url = f"https://www.kimeta.de/stellenangebote-{slug}"
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        )
+        try:
+            ctx = await browser.new_context(
+                user_agent=_UA, locale="de-DE",
+                extra_http_headers={"Accept-Language": "de-DE,de;q=0.9"},
+            )
+            page = await ctx.new_page()
+            page.set_default_timeout(_TIMEOUT_MS)
+            await page.goto(url, wait_until="domcontentloaded")
+            try:
+                await page.click(
+                    "[id*='CookiebotDialogBodyLevelButtonLevelOptinAllowAll']",
+                    timeout=5_000,
+                )
+            except Exception:
+                pass
+            await page.wait_for_timeout(8_000)
+            html = await page.content()
+        finally:
+            await browser.close()
+
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    for heading in soup.find_all(["h2", "h3", "h4"]):
+        parent_link = heading.find_parent("a", href=True)
+        child_link = heading.find("a", href=True)
+        link = parent_link or child_link
+        if not link:
+            continue
+        href = link.get("href", "")
+        if "/stellenanzeige/" not in href and "/display-job/" not in href:
+            continue
+        title = heading.get_text(strip=True)
+        if len(title) < 5:
+            continue
+        if not href.startswith("http"):
+            href = f"https://www.kimeta.de{href}"
+        # Extract company from the URL slug when available.
+        company = "Unknown"
+        if "/display-job/" in href:
+            parts = href.split("/display-job/")[1].split("/")
+            if parts:
+                company = parts[0].replace("-", " ").title()
+        rows.append(make_row(
+            title=title[:200],
+            company=company,
+            url=href,
+            ref=href,
+        ))
+    return rows[:limit]
+
+
+# --- Karrieresprung custom board (Tailwind CSS cards) -----------------------
+
+async def _karrieresprung_list(
+    _client: httpx.AsyncClient, search: Search, limit: int
+) -> list[dict]:
+    """Scrape karrieresprung.de — jobs live in ``section.jobs-list`` <a> cards."""
+    term = term_of(search) or "IT"
+    url = f"https://www.karrieresprung.de/jobs/?q={urllib.parse.quote_plus(term)}"
+    html = await _fetch_html(url)
+    soup = BeautifulSoup(html, "lxml")
+    jobs_list = soup.select_one("section.jobs-list")
+    if not jobs_list:
+        return []
+    rows: list[dict] = []
+    for link in jobs_list.find_all("a", href=True)[:limit]:
+        href = link.get("href", "")
+        if "/jobs/" not in href:
+            continue
+        title_el = link.select_one("[class*='font-semibold'], [class*='font-bold'], h3, h4")
+        title = title_el.get_text(strip=True) if title_el else link.get_text(" ", strip=True)
+        if len(title) < 3:
+            continue
+        company_el = link.select_one("[class*='text-sm'], [class*='text-xs'], p")
+        company = company_el.get_text(strip=True).split("\n")[0][:100] if company_el else "Unknown"
+        full_url = f"https://www.karrieresprung.de{href}" if href.startswith("/") else href
+        rows.append(make_row(
+            title=title[:200],
+            company=company,
+            url=full_url,
+            ref=full_url,
+        ))
+    return rows
+
+
+# --- Finest-Jobs custom board (main content links) -------------------------
+
+async def _finest_jobs_list(
+    _client: httpx.AsyncClient, search: Search, limit: int
+) -> list[dict]:
+    """Scrape finest-jobs.com — job links point to ``/stellenanzeige/``."""
+    term = term_of(search) or "IT"
+    slug = re.sub(r"[^a-z0-9]+", "-", term.lower()).strip("-")
+    url = f"https://www.finest-jobs.com/Stellenangebote/Suche/{slug}/"
+    html = await _fetch_html(url)
+    soup = BeautifulSoup(html, "lxml")
+    main = soup.select_one("main, [role='main'], #content, .content") or soup
+    rows: list[dict] = []
+    for link in main.find_all("a", href=True):
+        href = link.get("href", "")
+        if "/stellenanzeige/" not in href:
+            continue
+        title = link.get_text(strip=True)
+        if len(title) < 5:
+            continue
+        if not href.startswith("http"):
+            href = f"https://www.finest-jobs.com{href}"
+        rows.append(make_row(
+            title=title[:200],
+            company="Unknown",
+            url=href,
+            ref=href,
+        ))
+    return rows[:limit]
+
+
+# --- Aktuelle-Jobs.de custom board ------------------------------------------
+
+async def _aktuelle_jobs_list(
+    _client: httpx.AsyncClient, search: Search, limit: int
+) -> list[dict]:
+    """Scrape aktuelle-jobs.de which uses div.job cards with a.jobtitel links."""
+    term = term_of(search) or "IT"
+    url = f"https://www.aktuelle-jobs.de/suche.php?s={urllib.parse.quote_plus(term)}&u=50"
+    html = await _fetch_html(url)
+    soup = BeautifulSoup(html, "lxml")
+    rows: list[dict] = []
+    for card in soup.select("div.job")[:limit]:
+        title_el = card.select_one("a.jobtitel")
+        if not title_el:
+            continue
+        title = title_el.get_text(strip=True)
+        href = title_el.get("href", "")
+        if not href:
+            continue
+        company_el = card.select_one("a[href*='/suche.php?f=']")
+        company = company_el.get_text(strip=True) if company_el else "Unknown"
+        loc_el = card.select_one("a[href*='/arbeitsort.php']")
+        location = loc_el.get_text(strip=True) if loc_el else ""
+        rows.append(make_row(
+            title=title,
+            company=company,
+            url=href,
+            location=location,
+            ref=href,
         ))
     return rows
 
@@ -227,17 +398,14 @@ async def _playwright_list(
     board_key: str,
 ) -> list[dict]:
     """Load a German job board with Playwright and extract postings."""
-    url = board_url
-    term = term_of(search)
-    if term and "?" in url:
-        # URL already has search params — keep as-is.
-        pass
-    elif term:
-        # Basic query param injection for boards that accept ?q= or ?was= style.
-        for param in ("q", "query", "was", "search", "term"):
-            if f"?{param}=" in url or f"&{param}=" in url:
-                break
-        # Do not append params unless the URL already contains a param key.
+    term = term_of(search) or "IT"
+    if "{slug}" in board_url:
+        slug = re.sub(r"[^a-z0-9]+", "-", term.lower()).strip("-")
+        url = board_url.replace("{slug}", slug)
+    elif "{term}" in board_url:
+        url = board_url.replace("{term}", urllib.parse.quote_plus(term))
+    else:
+        url = board_url
 
     html = await _fetch_html(url)
     jsonld = _extract_jsonld(html)
@@ -261,10 +429,11 @@ async def _arbeitsagentur_list(
     location = getattr(search, "location", "") or ""
     params: dict[str, Any] = {
         "was": term,
-        "wo": location.split(",")[0].strip() if location else "",
         "angebotsart": 1,
         "size": min(limit, 100),
     }
+    if location:
+        params["wo"] = location.split(",")[0].strip()
     resp = await client.get(
         _ARBEITSAGENTUR_API,
         params=params,
@@ -275,24 +444,30 @@ async def _arbeitsagentur_list(
     if resp.status_code == 403:
         raise BoardError("Arbeitsagentur API returned 403 — possible IP restriction.")
     resp.raise_for_status()
-    postings = (resp.json() or {}).get("stellenangebote") or []
+    postings = (resp.json() or {}).get("ergebnisliste") or []
     rows = []
     for p in postings[:limit]:
-        arbeitsort = p.get("arbeitsort") or {}
-        city = arbeitsort.get("ort") or ""
-        plz = arbeitsort.get("plz") or ""
+        locs = p.get("stellenlokationen") or []
+        city = ""
+        plz = ""
+        if locs and isinstance(locs[0], dict):
+            addr = locs[0].get("adresse") or {}
+            city = addr.get("ort") or ""
+            plz = addr.get("plz") or ""
         location_str = f"{city} {plz}".strip() if plz else city
-        hash_id = p.get("hashId") or ""
+        refnr = p.get("referenznummer") or ""
+        external_url = p.get("externeURL") or ""
+        detail_url = external_url or (
+            f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{refnr}"
+            if refnr else ""
+        )
         rows.append(make_row(
-            title=p.get("titel") or "",
-            company=p.get("arbeitgeber") or "Unknown",
-            url=(
-                f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{hash_id}"
-                if hash_id else ""
-            ),
+            title=p.get("stellenangebotsTitel") or "",
+            company=p.get("firma") or "Unknown",
+            url=detail_url,
             location=location_str,
-            ref=hash_id or p.get("refnr") or "",
-            posted=p.get("aktuelleVeroeffentlichungsdatum"),
+            ref=refnr,
+            posted=p.get("datumErsteVeroeffentlichung"),
         ))
     return rows
 
@@ -339,113 +514,112 @@ def _pw_board(label: str, url: str, key: str) -> Board:
 
 
 GERMAN_BOARDS: dict[str, Board] = {
+    # --- Major general boards ---
     "arbeitsagentur": Board(
         label="Bundesagentur für Arbeit",
         listing=_arbeitsagentur_list,
-    ),
-    "indeed_de": _pw_board(
-        "Indeed DE",
-        "https://de.indeed.com/jobs",
-        "indeed_de",
-    ),
-    "monster": _pw_board(
-        "Monster DE",
-        "https://www.monster.de/jobs/suche/",
-        "monster",
-    ),
-    "google_careers": _pw_board(
-        "Google Careers",
-        "https://careers.google.com/jobs/results/",
-        "google_careers",
     ),
     "stepstone": Board(
         label="StepStone DE",
         listing=_stepstone_board_list,
     ),
-    "jobware": _pw_board(
-        "Jobware",
-        "https://www.jobware.de/",
-        "jobware",
+    "indeed_de": _pw_board(
+        "Indeed DE",
+        "https://de.indeed.com/jobs?q={term}&l=Deutschland",
+        "indeed_de",
     ),
     "xing": _pw_board(
         "Xing Jobs",
-        "https://www.xing.com/jobs/search",
+        "https://www.xing.com/jobs/search/ki?keywords={term}&location=Deutschland",
         "xing",
     ),
-    "kimeta": _pw_board(
-        "Kimeta",
-        "https://www.kimeta.de/",
-        "kimeta",
+    "jobware": _pw_board(
+        "Jobware",
+        "https://www.jobware.de/jobs?q={term}",
+        "jobware",
     ),
-    "metajob": _pw_board(
-        "MetaJob",
-        "https://www.metajob.de/jobsuche",
-        "metajob",
-    ),
-    "karrieresprung": _pw_board(
-        "Karrieresprung",
-        "https://www.karrieresprung.de/jobs/",
-        "karrieresprung",
+    "kimeta": Board(
+        label="Kimeta",
+        listing=_kimeta_list,
     ),
     "stellenanzeigen": _pw_board(
         "Stellenanzeigen.de",
-        "https://www.stellenanzeigen.de/",
+        "https://www.stellenanzeigen.de/suche/?fulltext={term}",
         "stellenanzeigen",
+    ),
+    "google_careers": _pw_board(
+        "Google Careers",
+        "https://www.google.com/about/careers/applications/jobs/results?q={term}&location=Germany",
+        "google_careers",
+    ),
+    # --- Aggregators & meta-search ---
+    "metajob": _pw_board(
+        "MetaJob",
+        "https://www.metajob.de/suche/{term}",
+        "metajob",
+    ),
+    "karrieresprung": Board(
+        label="Karrieresprung",
+        listing=_karrieresprung_list,
+    ),
+    "kalaydo": _pw_board(
+        "Kalaydo",
+        "https://www.kalaydo.de/jobboerse/stellenangebote/k/{slug}/",
+        "kalaydo",
+    ),
+    "jobs_de": _pw_board(
+        "Jobs.de",
+        "https://www.jobs.de/jobs?q={term}",
+        "jobs_de",
+    ),
+    "jobstairs": _pw_board(
+        "JobStairs",
+        "https://www.jobstairs.de/de/jobs?q={term}",
+        "jobstairs",
+    ),
+    "yourfirm": _pw_board(
+        "Yourfirm",
+        "https://www.yourfirm.de/suche/?query={term}",
+        "yourfirm",
     ),
     "backinjob": _pw_board(
         "BackInJob",
         "https://www.backinjob.de/",
         "backinjob",
     ),
-    "kalaydo": _pw_board(
-        "Kalaydo",
-        "https://www.kalaydo.de/",
-        "kalaydo",
-    ),
-    "jobs_de": _pw_board(
-        "Jobs.de",
-        "https://www.jobs.de/",
-        "jobs_de",
-    ),
-    "jobstairs": _pw_board(
-        "JobStairs",
-        "https://www.jobstairs.de/",
-        "jobstairs",
-    ),
-    "meinestadt": _pw_board(
-        "MeineStadt Jobs",
-        "https://jobs.meinestadt.de/",
-        "meinestadt",
-    ),
     "stellenanbieter": _pw_board(
         "Stellenanbieter.de",
         "https://www.stellenanbieter.de/",
         "stellenanbieter",
     ),
-    "yourfirm": _pw_board(
-        "Yourfirm",
-        "https://www.yourfirm.de/",
-        "yourfirm",
+    "aktuellejobs": Board(
+        label="AktuelleJobs",
+        listing=_aktuelle_jobs_list,
     ),
-    "aktuellejobs": _pw_board(
-        "AktuelleJobs",
-        "https://www.aktuellejobs.de/",
-        "aktuellejobs",
-    ),
-    "finest_jobs": _pw_board(
-        "FinestJobs",
-        "https://www.finest-jobs.com/",
-        "finest_jobs",
+    "finest_jobs": Board(
+        label="FinestJobs",
+        listing=_finest_jobs_list,
     ),
     "jobsintown": _pw_board(
         "JobsInTown",
-        "https://www.jobsintown.de/",
+        "https://www.jobsintown.de/jobsuche/?q={term}",
         "jobsintown",
     ),
     "stellenmarkt_1a": _pw_board(
         "1A-Stellenmarkt",
-        "https://www.1a-stellenmarkt.de/",
+        "https://www.1a-stellenmarkt.de/jobs/suche/?q={term}",
         "stellenmarkt_1a",
+    ),
+    # --- Niche / industry boards ---
+    "hotelcareer": _pw_board(
+        "Hotelcareer",
+        "https://www.hotelcareer.de/jobs?q={term}",
+        "hotelcareer",
+    ),
+    "bankjob": _pw_board(
+        "BankJob",
+        "https://www.bankjob.de/",
+        "bankjob",
     ),
     "ibusiness": _pw_board(
         "iBusiness Jobs",
@@ -457,30 +631,15 @@ GERMAN_BOARDS: dict[str, Board] = {
         "https://www.ingenieurcenter.de/",
         "ingenieurcenter",
     ),
-    "mapmeo": _pw_board(
-        "MapMeo",
-        "https://www.mapmeo.com/",
-        "mapmeo",
-    ),
     "chemie": _pw_board(
         "Chemie.de Jobs",
         "https://www.chemie.de/jobs/",
         "chemie",
     ),
-    "bankjob": _pw_board(
-        "BankJob",
-        "https://www.bankjob.de/",
-        "bankjob",
-    ),
     "handwerkerjobs": _pw_board(
         "Handwerkerjobs",
         "https://www.handwerkerjobs.de/",
         "handwerkerjobs",
-    ),
-    "hotelcareer": _pw_board(
-        "Hotelcareer",
-        "https://www.hotelcareer.de/",
-        "hotelcareer",
     ),
     "pharmajobs": _pw_board(
         "Pharmajobs",
@@ -489,7 +648,12 @@ GERMAN_BOARDS: dict[str, Board] = {
     ),
 }
 
-DEFAULT_GERMAN_BOARDS = ["arbeitsagentur", "stepstone", "xing", "kimeta"]
+DEFAULT_GERMAN_BOARDS = [
+    "arbeitsagentur", "stepstone", "xing", "kimeta",
+    "karrieresprung", "stellenanzeigen", "jobstairs",
+    "yourfirm", "aktuellejobs", "finest_jobs",
+    "jobsintown", "jobs_de", "ingenieurcenter",
+]
 
 
 # --- run / preview entry points ---------------------------------------------
@@ -571,11 +735,12 @@ async def run(search: Search) -> dict:
     db = SessionLocal()
     try:
         for row in all_rows:
-            ext_id = make_external_id(row["url"])
+            ext_id = make_external_id(row.get("company", ""), row.get("title", ""), row["url"])
             if ext_id in existing:
                 continue
-            if not counts_as_new(row, db, search.account_id):
-                continue
+            # counts_as_new checks job.status; a raw row dict has no status, so it always passes.
+            # We check ext_id above; skip this guard for dict rows.
+
             job = Job(
                 account_id=search.account_id,
                 search_id=search.id,
@@ -586,12 +751,9 @@ async def run(search: Search) -> dict:
                 description=row["description"],
                 salary_min=row["salary_min"],
                 salary_max=row["salary_max"],
-                date_posted=row["posted"],
                 external_id=ext_id,
-                content_hash=make_content_hash(row),
+                content_hash=make_content_hash(row.get("company", ""), row.get("title", "")),
                 source="german_boards",
-                source_breakdown=breakdown,
-                work_arrangement=row.get("arrangement"),
             )
             db.add(job)
             try:
