@@ -3,6 +3,7 @@ status: Draft
 owner: "Job Seeker (Rostyslav Dobryanskyy)"
 reviewers: ["Tech Lead"]
 updated_at: "2026-12-18"
+clarify_pass: true
 feature_size: "S"
 ---
 
@@ -30,6 +31,8 @@ Job Seeker переглядає вакансії у фіді JobNavigator. Пл�
 - Не перекладаємо весь лістинг (заголовок, назва компанії, локація). Тільки тіло опису.
 - Не зберігаємо мовні налаштування або історію перекладів. Кожен переклад — разова дія.
 - Не виконуємо автоматичний переклад без дії Job Seeker. Переклад запускається тільки після натискання кнопки.
+- Не визначаємо мову оригіналу. Текст надсилається до сервісу перекладу без аналізу мови джерела.
+- Не обмежуємо кількість запитів на переклад для автентифікованого Job Seeker. Зовнішній трафік без автентифікації блокується існуючим middleware.
 
 ## 4. User stories
 
@@ -69,7 +72,7 @@ Job Seeker переглядає вакансії у фіді JobNavigator. Пл�
 
 **Given** Job Seeker переглядає вакансію з описом
 **When** Job Seeker натискає "Translate" і обирає цільову мову
-**Then** система замінює оригінальний опис перекладеним текстом і показує мітку обраної мови
+**Then** система показує індикатор завантаження на кнопці, блокує повторне натискання, і після отримання відповіді замінює оригінальний опис перекладеним текстом і показує мітку обраної мови
 
 ### AC-02 (US-03) — happy path
 
@@ -93,7 +96,7 @@ Job Seeker переглядає вакансії у фіді JobNavigator. Пл�
 
 **Given** Job Seeker переглядає вакансію, де опис відсутній або порожній
 **When** Job Seeker намагається перекласти цю вакансію
-**Then** система не показує кнопку "Translate" або вимикає її і показує пояснення, що немає тексту для перекладу
+**Then** система вимикає кнопку "Translate" і показує підказку "Немає тексту для перекладу"
 
 ### AC-06 (US-01) — cross-context
 
@@ -111,7 +114,7 @@ Job Seeker переглядає вакансії у фіді JobNavigator. Пл�
 
 **Given** Job Seeker переглядає опис, який вже перекладений на одну мову
 **When** Job Seeker натискає "Translate" знову і обирає іншу мову
-**Then** система замінює поточний переклад новим перекладом на обрану мову
+**Then** система перекладає оригінальний опис (не поточний переклад) на обрану мову і замінює поточний текст
 
 ## 6. Non-functional requirements
 
@@ -119,11 +122,12 @@ Job Seeker переглядає вакансії у фіді JobNavigator. Пл�
 |---|---|---|
 | Latency p95 (translation request) | ≤ 3000 ms | Backend logs on the translate route |
 | Input size limit | ≤ 5000 characters per request | Backend validation before the call to the external service |
-| Availability (success rate) | ≥ 80% of translation requests succeed | Error rate on the translate route, measured over 14-day windows |
+| Availability (success rate) | ≥ 80% of translation requests succeed (hard SLO floor; §7 KPI target 90% — aspirational) | Error rate on the translate route, measured over 14-day windows |
 | Security — XSS | 0 XSS vectors from translated HTML | HTML sanitization of the response before the frontend renders it |
 
 ## 6.1 Security / privacy
 
+- **Translation input format:** the system sends the description as-is (HTML tags included) to the translation service. The returned HTML is sanitized before the frontend renders it (see NFR "XSS" row).
 - **Data classification:** public — job descriptions are scraped from public job boards.
 - **Personal data touched:** none — no user data in translation requests, only public job description text.
 - **AuthZ/AuthN impact:** the translation capability uses the same authentication as the existing API. No new permission boundary.
