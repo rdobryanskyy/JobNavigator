@@ -212,6 +212,9 @@ def _register_jobs(scrape_interval, email_interval, backup_cron, digest_cron, h1
     _add_cron_job(run_job_cleanup_auto, "job_cleanup", cleanup_cron)         # per account
     _add_cron_job(run_auto_reject, "auto_reject", reject_cron)               # per account
 
+    # Batch Re-score: daily at 02:00 UTC — fixed schedule (spec §6.1).
+    _add_cron_job(run_batch_rescore_daily, "batch_rescore_daily", "0 2 * * *")  # per account
+
     logger.info(
         f"Scheduler configured: scrape every {scrape_interval}m, "
         f"email every {email_interval}m, {len(scheduler.get_jobs())} total jobs"
@@ -625,6 +628,37 @@ async def _job_cleanup_for_account():
                 db.close()
     except JobAlreadyRunningError as e:
         logger.warning(f"Scheduler skipped: {e}")
+
+
+@scheduled_job
+async def run_batch_rescore_daily():
+    """Daily Batch Re-score for all new/saved jobs — runs per account at 02:00 UTC.
+
+    Calls run_batch_rescore for each account so each account's Signal Store
+    is applied only to that account's jobs (AC-11).
+    """
+    await for_each_account("batch_rescore", _batch_rescore_for_account)
+
+
+async def _batch_rescore_for_account():
+    """Per-account batch re-score run; called by run_batch_rescore_daily."""
+    from backend.job_monitor import tracked_run, JobAlreadyRunningError
+    try:
+        async with tracked_run("batch_rescore", "scheduler") as run:
+            from backend.analyzer.batch_rescore import run_batch_rescore
+            db = SessionLocal()
+            try:
+                result = run_batch_rescore(db)
+                run.summary = (
+                    f"{result['processed']} job{'' if result['processed'] == 1 else 's'} rescored"
+                    + (f" - {result['errors']} errors" if result.get("errors") else "")
+                )
+                return result
+            finally:
+                db.close()
+    except JobAlreadyRunningError as e:
+        logger.warning(f"Scheduler skipped batch_rescore: {e}")
+        return {"processed": 0, "errors": 0}
 
 
 async def check_scrape_health(since=None):

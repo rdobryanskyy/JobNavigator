@@ -30,6 +30,7 @@ from backend.api.routes_llm import router as llm_router
 from backend.api.routes_accounts import router as accounts_router
 from backend.api.routes_gmail import router as gmail_router
 from backend.api.routes_generate_batch import router as generate_batch_router
+from backend.api.routes_feedback import router as feedback_router
 from backend.scraper._shared.link_kinds import job_link
 
 logging.basicConfig(level=logging.INFO)
@@ -723,6 +724,7 @@ app.include_router(llm_router, prefix="/api")
 app.include_router(accounts_router, prefix="/api")
 app.include_router(gmail_router, prefix="/api")
 app.include_router(generate_batch_router, prefix="/api")
+app.include_router(feedback_router, prefix="/api")
 
 # MCP server (read tools) for MCP clients; behind the same auth middleware as the API.
 try:
@@ -734,6 +736,18 @@ except ImportError as _mcp_err:
     logger.warning("MCP server is off: %s. Rebuild or pull the backend image.", _mcp_err)
 else:
     app.add_route(mcp_server.PATH, mcp_server.endpoint, include_in_schema=False)
+
+
+from backend.api.errors import APIError as _APIError
+
+
+@app.exception_handler(_APIError)
+async def _api_error_handler(request: Request, exc: _APIError):
+    """Convert APIError into the OpenAPI Error schema: {code, message, details}."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"code": exc.code, "message": exc.message, "details": exc.details},
+    )
 
 
 # A malformed UUID in a path (/api/jobs/abc) makes Postgres raise DataError deep in
