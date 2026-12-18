@@ -1,0 +1,736 @@
+openapi: "3.1.0"
+
+info:
+  title: job-feedback API
+  version: "1.0.0"
+  description: >
+    REST contract for the job-feedback feature. The endpoints let the Job Seeker
+    submit free-text feedback on a job, extract and confirm signals, manage the
+    Signal Store, view signal badges on job cards, and trigger Batch Re-score.
+    All endpoints require a Bearer token and are scoped to the authenticated account.
+
+servers:
+  - url: http://localhost:8000
+    description: Local development (FastAPI backend)
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: feedback
+    description: Submit and manage job feedback.
+  - name: signals
+    description: Manage signals in the Signal Store and trigger Batch Re-score.
+  - name: jobs
+    description: Job-scoped reads (triggered signals per job).
+
+# ---------------------------------------------------------------------------
+# Components
+# ---------------------------------------------------------------------------
+components:
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: >
+        API key passed as a Bearer token. Set via the INITIAL_API_KEY
+        environment variable on first run.
+
+  schemas:
+
+    # --- Shared error envelope -------------------------------------------
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: >
+            Neutral error code in the form module.error_name (snake_case).
+            Example: feedback.empty_text, signal.not_found.
+        message:
+          type: string
+          description: Human-readable error message.
+        details:
+          description: Optional structured detail object.
+          oneOf:
+            - type: object
+            - type: "null"
+      example:
+        code: signal.not_found
+        message: "Signal not found."
+        details: null
+
+    # --- Enumeration: Signal category ------------------------------------
+    SignalCategory:
+      type: string
+      enum:
+        - language_gap
+        - domain_mismatch
+        - seniority_mismatch
+        - location_mismatch
+        - certification_missing
+        - other
+      description: >
+        Category of the signal. Origin: signals.category VARCHAR(32)
+        (data-model.md, signals entity).
+
+    # --- JobFeedback (data-model.md: job_feedback table) ----------------
+    JobFeedback:
+      type: object
+      required: [id, account_id, job_id, text, note_only, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Primary key. Origin: job_feedback.id UUID.
+        account_id:
+          type: string
+          format: uuid
+          description: >
+            Account that owns this feedback. Origin: job_feedback.account_id UUID.
+        job_id:
+          type: string
+          format: uuid
+          description: >
+            Job this feedback belongs to. Origin: job_feedback.job_id UUID.
+        text:
+          type: string
+          minLength: 1
+          description: >
+            Free-text feedback from the Job Seeker. Origin: job_feedback.text TEXT.
+        note_only:
+          type: boolean
+          description: >
+            True when the LLM cannot extract structured signals (AC-09, AC-15).
+            Origin: job_feedback.note_only BOOLEAN DEFAULT false.
+        created_at:
+          type: string
+          format: date-time
+          description: >
+            Submission time (UTC). Origin: job_feedback.created_at TIMESTAMPTZ.
+
+    # --- Signal (data-model.md: signals table) ---------------------------
+    Signal:
+      type: object
+      required:
+        - id
+        - account_id
+        - category
+        - normalized_value
+        - enabled
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Primary key. Origin: signals.id UUID.
+        account_id:
+          type: string
+          format: uuid
+          description: >
+            Account that owns this signal. Origin: signals.account_id UUID.
+        category:
+          $ref: '#/components/schemas/SignalCategory'
+        normalized_value:
+          type: string
+          minLength: 1
+          description: >
+            Extracted and normalized signal value.
+            Origin: signals.normalized_value TEXT.
+        source_feedback_id:
+          description: >
+            Feedback row that produced this signal (nullable).
+            Origin: signals.source_feedback_id UUID NULL (ON DELETE SET NULL).
+          oneOf:
+            - type: string
+              format: uuid
+            - type: "null"
+        enabled:
+          type: boolean
+          description: >
+            True when the signal is active and participates in scoring.
+            Origin: signals.enabled BOOLEAN DEFAULT true.
+        created_at:
+          type: string
+          format: date-time
+          description: Origin: signals.created_at TIMESTAMPTZ.
+        updated_at:
+          type: string
+          format: date-time
+          description: >
+            Updated on each edit of category or normalized_value.
+            Origin: signals.updated_at TIMESTAMPTZ.
+
+    # --- ExtractedSignal (in-memory, not persisted until confirmed) ------
+    ExtractedSignal:
+      type: object
+      required: [category, normalized_value]
+      description: >
+        A signal returned in-memory after LLM extraction. It is not persisted
+        until the Job Seeker confirms it via POST /api/signals (ADR-0005).
+      properties:
+        category:
+          $ref: '#/components/schemas/SignalCategory'
+        normalized_value:
+          type: string
+          minLength: 1
+          description: Extracted and normalized signal value.
+
+    # --- TriggeredSignal (read from job_signals + signals join) ----------
+    TriggeredSignal:
+      type: object
+      required: [signal_id, category, normalized_value]
+      description: >
+        A signal that fired against a specific job during Batch Re-score.
+        Derived from the job_signals join table and the signals table.
+      properties:
+        signal_id:
+          type: string
+          format: uuid
+          description: >
+            ID of the signal that fired. Origin: job_signals.signal_id UUID.
+        category:
+          $ref: '#/components/schemas/SignalCategory'
+        normalized_value:
+          type: string
+          description: Origin: signals.normalized_value TEXT.
+
+    # --- Cursor-paginated signal list ------------------------------------
+    CursorPageSignal:
+      type: object
+      required: [items, has_next, has_prev]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Signal'
+        has_next:
+          type: boolean
+        has_prev:
+          type: boolean
+        next_cursor:
+          description: UUID of the last item in the page; null when has_next is false.
+          oneOf:
+            - type: string
+              format: uuid
+            - type: "null"
+
+    # --- Batch Re-score result -------------------------------------------
+    RescoreResult:
+      type: object
+      required: [status, processed, remaining]
+      description: >
+        Result of a Batch Re-score run. status is "partial" when the job
+        limit (1000) is reached or a write error occurs (AC-13).
+      properties:
+        status:
+          type: string
+          enum: [complete, partial]
+        processed:
+          type: integer
+          minimum: 0
+          description: Number of jobs that the run processed.
+        remaining:
+          type: integer
+          minimum: 0
+          description: Number of jobs not yet processed in this run.
+        error:
+          description: >
+            Present when status is "partial". Describes the stop reason.
+          oneOf:
+            - type: string
+            - type: "null"
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+paths:
+
+  # =========================================================================
+  # US-01: Submit feedback on a job
+  # =========================================================================
+  /api/jobs/{job_id}/feedback:
+    post:
+      operationId: submitFeedback
+      summary: Submit feedback on a job
+      tags: [feedback]
+      description: >
+        Saves a free-text feedback record for a job, calls the Signal Extractor,
+        and returns the extracted signals for the Job Seeker to confirm.
+        If the LLM cannot extract signals (AC-09) or is not available (AC-15),
+        the feedback is saved with note_only = true and extracted_signals is empty.
+        Rate limit: 10 requests per minute per account (AC-11, spec §6.1).
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: ID of the job that the feedback belongs to.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+                  description: >
+                    Free-text feedback from the Job Seeker.
+                    Origin: job_feedback.text TEXT NOT NULL.
+            example:
+              text: "This job requires C1 German. I have B1."
+      responses:
+        '200':
+          description: >
+            Feedback saved. extracted_signals contains signals ready for
+            confirmation. When note_only is true, extracted_signals is empty.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [feedback, extracted_signals]
+                properties:
+                  feedback:
+                    $ref: '#/components/schemas/JobFeedback'
+                  extracted_signals:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ExtractedSignal'
+                    description: >
+                      Signals extracted in-memory by the Signal Extractor.
+                      Not yet persisted. Empty when feedback.note_only is true.
+              example:
+                feedback:
+                  id: "00000000-0000-0000-0000-000000000001"
+                  account_id: "00000000-0000-0000-0000-000000000002"
+                  job_id: "00000000-0000-0000-0000-000000000003"
+                  text: "This job requires C1 German. I have B1."
+                  note_only: false
+                  created_at: "2026-12-17T10:00:00Z"
+                extracted_signals:
+                  - category: language_gap
+                    normalized_value: "German C1 required, have B1"
+        '400':
+          description: Validation error — feedback text is empty (AC-02).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: feedback.empty_text
+                message: "Enter feedback text."
+                details: null
+        '404':
+          description: Job not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: job.not_found
+                message: "Job not found."
+                details: null
+        '429':
+          description: >
+            Rate limit exceeded — 10 feedback submissions per minute per account
+            (spec §6.1).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: feedback.rate_limit_exceeded
+                message: "Rate limit exceeded. Try again in 60 seconds."
+                details: null
+
+  # =========================================================================
+  # US-02: Save confirmed signals (also US-03 dedup path)
+  # US-03: Signal Store — create entry
+  # =========================================================================
+  /api/signals:
+    post:
+      operationId: confirmSignals
+      summary: Save confirmed signals
+      tags: [signals]
+      description: >
+        Saves the signals that the Job Seeker confirmed from the extraction result.
+        Signals that already exist for the account (same category and
+        normalized_value) are skipped and reported in skipped_duplicates (AC-07).
+        Returns 422 when the account already has 100 active signals (spec §6.1).
+        Call this endpoint only after POST /api/jobs/{job_id}/feedback returns
+        a non-empty extracted_signals list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [job_id, signals]
+              properties:
+                job_id:
+                  type: string
+                  format: uuid
+                  description: >
+                    Job that the confirmed signals belong to.
+                    Used to write job_signals rows during the first batch re-score.
+                source_feedback_id:
+                  description: >
+                    Feedback row that produced these signals.
+                    Stored in signals.source_feedback_id.
+                  oneOf:
+                    - type: string
+                      format: uuid
+                    - type: "null"
+                signals:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ExtractedSignal'
+                  minItems: 1
+                  description: Signals from the extraction result that the Job Seeker confirmed.
+            example:
+              job_id: "00000000-0000-0000-0000-000000000003"
+              source_feedback_id: "00000000-0000-0000-0000-000000000001"
+              signals:
+                - category: language_gap
+                  normalized_value: "German C1 required, have B1"
+      responses:
+        '200':
+          description: >
+            Signals saved. skipped_duplicates lists signals that already exist
+            in the Signal Store (AC-07). saved may be empty when all signals
+            were duplicates.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [saved, skipped_duplicates]
+                properties:
+                  saved:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Signal'
+                    description: Newly created Signal rows.
+                  skipped_duplicates:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ExtractedSignal'
+                    description: >
+                      Signals skipped because a signal with the same
+                      (account_id, category, normalized_value) already exists.
+              example:
+                saved:
+                  - id: "00000000-0000-0000-0000-000000000010"
+                    account_id: "00000000-0000-0000-0000-000000000002"
+                    category: language_gap
+                    normalized_value: "German C1 required, have B1"
+                    source_feedback_id: "00000000-0000-0000-0000-000000000001"
+                    enabled: true
+                    created_at: "2026-12-17T10:00:00Z"
+                    updated_at: "2026-12-17T10:00:00Z"
+                skipped_duplicates: []
+        '422':
+          description: >
+            Signal limit exceeded — the account already has 100 active signals
+            (spec §6.1).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: signal.limit_exceeded
+                message: "Active signal limit (100) reached. Disable or delete existing signals first."
+                details: null
+
+    get:
+      operationId: listSignals
+      summary: List signals for the account
+      tags: [signals]
+      description: >
+        Returns all signals in the Signal Store for the authenticated account.
+        Results use cursor pagination. Use the enabled query parameter to filter
+        by active state. Covers US-03 (My Signals screen).
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor — return signals created after this ID.
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Cursor — return signals created before this ID.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+          description: Maximum number of signals to return per page.
+        - name: enabled
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: >
+            Filter by enabled state. Omit to return all signals regardless
+            of active state.
+      responses:
+        '200':
+          description: Paginated list of signals for the account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CursorPageSignal'
+              example:
+                items:
+                  - id: "00000000-0000-0000-0000-000000000010"
+                    account_id: "00000000-0000-0000-0000-000000000002"
+                    category: language_gap
+                    normalized_value: "German C1 required, have B1"
+                    source_feedback_id: "00000000-0000-0000-0000-000000000001"
+                    enabled: true
+                    created_at: "2026-12-17T10:00:00Z"
+                    updated_at: "2026-12-17T10:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+
+  # =========================================================================
+  # US-03: Manage signals — update (toggle enabled, edit category/value)
+  # =========================================================================
+  /api/signals/{signal_id}:
+    patch:
+      operationId: updateSignal
+      summary: Update a signal
+      tags: [signals]
+      description: >
+        Updates one or more fields of a signal. Editable fields: category,
+        normalized_value, enabled (AC-05, AC-12). The updated_at timestamp
+        is set on each change. Only the authenticated account may update its
+        own signals (AC-11).
+      parameters:
+        - name: signal_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                category:
+                  $ref: '#/components/schemas/SignalCategory'
+                normalized_value:
+                  type: string
+                  minLength: 1
+                  description: >
+                    New normalized value. Origin: signals.normalized_value TEXT.
+                enabled:
+                  type: boolean
+                  description: >
+                    Set to false to disable the signal (AC-05).
+                    Set to true to re-enable it.
+            example:
+              enabled: false
+      responses:
+        '200':
+          description: Signal updated. Returns the updated Signal record.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Signal'
+              example:
+                id: "00000000-0000-0000-0000-000000000010"
+                account_id: "00000000-0000-0000-0000-000000000002"
+                category: language_gap
+                normalized_value: "German C1 required, have B1"
+                source_feedback_id: "00000000-0000-0000-0000-000000000001"
+                enabled: false
+                created_at: "2026-12-17T10:00:00Z"
+                updated_at: "2026-12-17T10:01:00Z"
+        '403':
+          description: Signal belongs to a different account (AC-11).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: signal.not_owned
+                message: "Signal belongs to a different account."
+                details: null
+        '404':
+          description: Signal not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: signal.not_found
+                message: "Signal not found."
+                details: null
+
+    delete:
+      operationId: deleteSignal
+      summary: Delete a signal
+      tags: [signals]
+      description: >
+        Removes a signal from the Signal Store. All job_signals rows for this
+        signal are removed by cascade (ON DELETE CASCADE). The next Batch
+        Re-score will not use this signal (AC-04). Only the authenticated
+        account may delete its own signals (AC-11).
+      parameters:
+        - name: signal_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Signal deleted. No content returned.
+        '403':
+          description: Signal belongs to a different account (AC-11).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: signal.not_owned
+                message: "Signal belongs to a different account."
+                details: null
+        '404':
+          description: Signal not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: signal.not_found
+                message: "Signal not found."
+                details: null
+
+  # =========================================================================
+  # US-05: Trigger Batch Re-score
+  # =========================================================================
+  /api/signals/rescore:
+    post:
+      operationId: triggerRescore
+      summary: Trigger Batch Re-score
+      tags: [signals]
+      description: >
+        Runs arithmetic Batch Re-score for all jobs with status new or saved
+        (up to 1000 per run, AC-08). Recalculates signal_penalty from active
+        signals without a new LLM call. Each job.signal_penalty is updated and
+        job_signals rows are written (idempotent, ON CONFLICT DO NOTHING).
+        When the job limit is reached or a write error occurs, the run stops,
+        saves progress, and returns status = "partial" with processed and
+        remaining counts (AC-13). APScheduler also triggers this logic daily
+        at 02:00 UTC — that path does not go through this endpoint.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+            example: {}
+      responses:
+        '200':
+          description: >
+            Re-score finished. Check status: "complete" means all jobs were
+            processed; "partial" means the job limit was reached or an error
+            occurred (AC-13).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RescoreResult'
+              example:
+                status: complete
+                processed: 296
+                remaining: 0
+                error: null
+        '207':
+          description: >
+            Partial re-score — the job limit (1000) was reached or a write
+            error occurred. Already processed jobs are saved. Run again to
+            continue (AC-13).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RescoreResult'
+              example:
+                status: partial
+                processed: 500
+                remaining: 142
+                error: "Job limit reached (1000). Run re-score again to continue."
+
+  # =========================================================================
+  # US-06: Get triggered signals for a job card badge
+  # =========================================================================
+  /api/jobs/{job_id}/signals:
+    get:
+      operationId: getJobTriggeredSignals
+      summary: Get triggered signals for a job
+      tags: [jobs, signals]
+      description: >
+        Returns the signals that fired against this job during the last
+        Batch Re-score. Used by the job card badge tooltip to show the Job
+        Seeker why the score was reduced (AC-10, Flow 6).
+        Results are scoped to the authenticated account via
+        job_signals.signal_id → signals.account_id.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: ID of the job whose triggered signals to return.
+      responses:
+        '200':
+          description: >
+            Triggered signals for this job. Empty list when no signals fired.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TriggeredSignal'
+              example:
+                items:
+                  - signal_id: "00000000-0000-0000-0000-000000000010"
+                    category: language_gap
+                    normalized_value: "German C1 required, have B1"
+        '404':
+          description: Job not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: job.not_found
+                message: "Job not found."
+                details: null

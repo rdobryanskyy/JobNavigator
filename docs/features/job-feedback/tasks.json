@@ -1,0 +1,142 @@
+{
+  "slug": "job-feedback",
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Add ORM models and seed migration",
+      "layer": "migration",
+      "deps": [],
+      "acs": ["AC-01", "AC-03", "AC-04", "AC-05", "AC-06", "AC-07", "AC-08", "AC-09", "AC-10", "AC-11", "AC-12", "AC-13", "AC-14", "AC-15"],
+      "dod": "JobFeedback, Signal, JobSignal ORM classes and Job.signal_penalty field exist in db.py; seed.py includes the signal_penalty ALTER statement; pytest passes with SQLite :memory:.",
+      "files_hint": [
+        "backend/models/db.py",
+        "backend/seed.py",
+        "docs/features/job-feedback/migrations/01_create_job_feedback.up.sql",
+        "docs/features/job-feedback/migrations/02_create_signals.up.sql",
+        "docs/features/job-feedback/migrations/03_create_job_signals.up.sql",
+        "docs/features/job-feedback/migrations/04_add_signal_penalty_to_jobs.up.sql"
+      ]
+    },
+    {
+      "id": "T2",
+      "title": "Signal entity invariants",
+      "layer": "domain",
+      "deps": ["T1"],
+      "acs": ["AC-05", "AC-07", "AC-11", "AC-14"],
+      "dod": "signal_domain.py exists with five rule functions; unit tests cover dedup, penalty cap (1→20, 2→40, 3→40), active limit, and account guard; all tests pass.",
+      "files_hint": [
+        "backend/analyzer/signal_domain.py",
+        "backend/tests/test_signal_domain.py"
+      ]
+    },
+    {
+      "id": "T3",
+      "title": "FeedbackRepo + SignalRepo",
+      "layer": "infra",
+      "deps": ["T2"],
+      "acs": ["AC-01", "AC-03", "AC-04", "AC-05", "AC-07", "AC-08", "AC-12"],
+      "dod": "feedback_repo.py and signal_repo.py implement all listed methods; integration tests with SQLite :memory: cover CRUD, dedup-find, count-active, upsert-job-signal idempotency, and account isolation; all tests pass.",
+      "files_hint": [
+        "backend/analyzer/feedback_repo.py",
+        "backend/analyzer/signal_repo.py",
+        "backend/tests/test_feedback_repo.py",
+        "backend/tests/test_signal_repo.py"
+      ]
+    },
+    {
+      "id": "T4",
+      "title": "Implement signal_extractor.py",
+      "layer": "app",
+      "deps": ["T3"],
+      "acs": ["AC-01", "AC-03", "AC-09", "AC-15"],
+      "dod": "signal_extractor.py exists with extract_signals(); unit tests with monkeypatched llm_client cover happy path, timeout fallback, empty list fallback, and invalid category filtering; all tests pass.",
+      "files_hint": [
+        "backend/analyzer/signal_extractor.py",
+        "backend/tests/test_signal_extractor.py"
+      ]
+    },
+    {
+      "id": "T5",
+      "title": "Implement batch_rescore.py",
+      "layer": "app",
+      "deps": ["T3"],
+      "acs": ["AC-06", "AC-08", "AC-13", "AC-14"],
+      "dod": "batch_rescore.py exists with run_batch_rescore(); unit tests cover happy path, penalty cap, no-active-signals early exit, per-job error isolation, and job_limit; throughput integration test passes (1000 jobs in ≤ 10 sec); all tests pass.",
+      "files_hint": [
+        "backend/analyzer/batch_rescore.py",
+        "backend/tests/test_batch_rescore.py",
+        "backend/tests/test_batch_rescore_integration.py"
+      ]
+    },
+    {
+      "id": "T6",
+      "title": "Implement routes_feedback.py",
+      "layer": "ports",
+      "deps": ["T4", "T5"],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-06", "AC-07", "AC-08", "AC-09", "AC-11", "AC-12", "AC-13", "AC-14", "AC-15"],
+      "dod": "routes_feedback.py implements every endpoint in openapi.yaml; TestClient unit tests cover AC-01, AC-02, AC-07 dedup, AC-09 LLM fallback, AC-11 account isolation, signal limit, and rate limit; all tests pass.",
+      "files_hint": [
+        "backend/api/routes_feedback.py",
+        "backend/tests/test_routes_feedback.py"
+      ]
+    },
+    {
+      "id": "T7",
+      "title": "Register feedback router and APScheduler daily re-score job",
+      "layer": "wiring",
+      "deps": ["T6"],
+      "acs": ["AC-08"],
+      "dod": "Feedback router is registered; all routes in routes_feedback.py are reachable at http://localhost:8000; APScheduler daily job is added; scheduler integration test calls the job function and checks the result dict; existing scheduler jobs are unaffected; pytest passes.",
+      "files_hint": [
+        "backend/main.py",
+        "backend/scheduler.py"
+      ]
+    },
+    {
+      "id": "T8",
+      "title": "Implement FeedbackModal UI",
+      "layer": "ui",
+      "deps": ["T6"],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-09", "AC-15"],
+      "dod": "FeedbackModal.jsx implements all four states (write, review, note, done); feedback button on JobFeed.jsx card opens the modal; empty-text submit shows inline error without API call; closing at review step does not persist signals; manual browser test passes AC-01, AC-02, AC-03, AC-09, AC-15.",
+      "files_hint": [
+        "frontend/src/components/FeedbackModal.jsx",
+        "frontend/src/screens/JobFeed.jsx"
+      ]
+    },
+    {
+      "id": "T9",
+      "title": "Implement Signals screen UI",
+      "layer": "ui",
+      "deps": ["T6"],
+      "acs": ["AC-04", "AC-05", "AC-08", "AC-12"],
+      "dod": "Signals.jsx screen exists; route /signals is reachable; toggle, inline edit, delete, and re-score actions work; last re-score time updates after a run; manual browser test passes AC-04, AC-05, AC-08, AC-12.",
+      "files_hint": [
+        "frontend/src/screens/Signals.jsx",
+        "frontend/src/App.jsx"
+      ]
+    },
+    {
+      "id": "T10",
+      "title": "Add signal badge and adjusted score ordering to JobFeed",
+      "layer": "ui",
+      "deps": ["T6"],
+      "acs": ["AC-06", "AC-10"],
+      "dod": "Jobs with signal_penalty > 0 show a badge; hovering shows category tooltip; feed is sorted by adjusted score; original LLM score is visible; manual browser test passes AC-06 and AC-10.",
+      "files_hint": [
+        "frontend/src/screens/JobFeed.jsx"
+      ]
+    },
+    {
+      "id": "T11",
+      "title": "Write backend integration tests",
+      "layer": "tests",
+      "deps": ["T6"],
+      "acs": ["AC-13", "AC-14"],
+      "dod": "test_feedback_integration.py exists with six tests (QG-1 latency, QG-2 throughput, QG-3 reliability, AC-13 partial save, AC-14 penalty cap, rate limit); all tests pass in CI.",
+      "files_hint": [
+        "backend/tests/test_feedback_integration.py"
+      ]
+    }
+  ]
+}

@@ -210,6 +210,173 @@ sequenceDiagram
     DB-->>Rescore: ok
 ```
 
+**Flow 3: Feedback error branches (AC-02, AC-09, AC-15)**
+
+```mermaid
+sequenceDiagram
+    participant user as <user>
+    participant ui as <ui>
+    participant service as <service>
+    participant store as <data-store>
+    participant llm as <external-system>
+
+    Note over user,ui: Precondition: feedback modal is open
+    user->>ui: submits feedback text
+    alt text is empty
+        ui-->>user: shows validation error "Enter feedback text"
+    else text is present
+        ui->>service: save feedback
+        service->>store: persists JobFeedback row
+        store-->>service: ok
+        service->>llm: requests signal extraction
+        alt LLM unavailable (timeout or connection error)
+            llm-->>service: connection error
+            service->>store: marks JobFeedback as note (note_only = true)
+            Note over service,store: persists JobFeedback (note update)
+            store-->>service: ok
+            service-->>ui: feedback saved as note
+            ui-->>user: shows "LLM unavailable, feedback saved as note"
+        else LLM returns no structured signals
+            llm-->>service: empty signal list
+            service->>store: marks JobFeedback as note (note_only = true)
+            Note over service,store: persists JobFeedback (note update)
+            store-->>service: ok
+            service-->>ui: feedback saved as note
+            ui-->>user: shows "No specific signal found. Saved as note. Write more specific text."
+        end
+    end
+    Note over user,store: Postcondition: JobFeedback row exists as note; no Signal rows created
+```
+
+**Flow 4: Confirm or discard extracted signals (AC-03, AC-07)**
+
+```mermaid
+sequenceDiagram
+    participant user as <user>
+    participant ui as <ui>
+    participant service as <service>
+    participant store as <data-store>
+
+    Note over user,ui: Precondition: extracted signals shown in modal (from Flow 1)
+    user->>ui: reviews extracted signals
+    alt user closes modal without confirming
+        ui->>service: discard unconfirmed signals
+        Note over ui,service: signals were in-memory only (ADR-0005)
+        service-->>ui: ok
+        ui-->>user: modal closes; feedback text stays saved
+    else user submits with duplicate signal in extracted list
+        user->>ui: confirms signals
+        ui->>service: save confirmed signals
+        service->>store: checks for duplicate (category + normalized_value)
+        store-->>service: duplicate found
+        service-->>ui: signals saved (duplicate skipped)
+        ui-->>user: shows "Signal already exists" notice; other signals saved
+        Note over service,store: persists only non-duplicate Signal rows + job_signals
+    end
+    Note over user,store: Postcondition: only confirmed, non-duplicate Signal rows in store
+```
+
+**Flow 5: Manage signals — delete, toggle, edit (AC-04, AC-05, AC-12)**
+
+```mermaid
+sequenceDiagram
+    participant user as <user>
+    participant ui as <ui>
+    participant service as <service>
+    participant store as <data-store>
+
+    Note over user,ui: Precondition: user is on My Signals screen
+    user->>ui: performs signal action (delete / toggle / edit)
+    alt delete signal
+        ui->>service: delete signal
+        service->>store: removes Signal row + job_signals rows
+        Note over service,store: persists Signal deletion
+        store-->>service: ok
+        service-->>ui: signal removed
+        ui-->>user: signal removed from list
+    else toggle signal off (or on)
+        ui->>service: update signal enabled = false (or true)
+        service->>store: updates Signal.enabled
+        Note over service,store: persists Signal (enabled flag update)
+        store-->>service: ok
+        service-->>ui: signal updated
+        ui-->>user: signal shows as inactive (or active)
+    else edit signal value or category
+        ui->>service: update signal fields
+        service->>store: updates Signal.normalized_value or Signal.category
+        Note over service,store: persists Signal (field update)
+        store-->>service: ok
+        service-->>ui: signal updated
+        ui-->>user: signal shows new value
+    end
+    Note over user,store: Postcondition: Signal row reflects the action; next scoring uses updated state
+```
+
+**Flow 6: View job feed with signal badges (AC-06, AC-10)**
+
+```mermaid
+sequenceDiagram
+    participant user as <user>
+    participant ui as <ui>
+    participant service as <service>
+    participant store as <data-store>
+
+    Note over user,ui: Precondition: batch re-score has run; job.signal_penalty is set
+    user->>ui: opens job feed
+    ui->>service: get jobs (account-scoped, ordered by best_cv_score - signal_penalty)
+    service->>store: loads jobs with signal_penalty and job_signals for account
+    store-->>service: job list with penalty and triggered signal IDs
+    service-->>ui: job list (adjusted score = best_cv_score - signal_penalty)
+    ui-->>user: renders feed sorted by adjusted score
+    user->>ui: hovers over signal badge on a job card
+    ui->>service: get triggered signals for job
+    service->>store: loads job_signals + Signal rows for this job and account
+    store-->>service: triggered signal list (category, normalized_value)
+    service-->>ui: triggered signals
+    ui-->>user: shows badge with signal count and category tooltip
+    Note over user,store: Postcondition: user sees why a score was reduced
+```
+
+**Flow 7: Batch Re-score error and penalty cap (AC-13, AC-14)**
+
+```mermaid
+sequenceDiagram
+    participant client as <client>
+    participant service as <service>
+    participant store as <data-store>
+
+    Note over client,service: Precondition: active signals exist; re-score triggered manually or by scheduler
+    client->>service: trigger batch re-score
+    service->>store: loads active signals for account
+    store-->>service: signal list
+    service->>store: loads jobs (new/saved, limit 1000)
+    store-->>service: job batch
+    loop for each job
+        service->>service: matches signal values against job description
+        service->>service: sums penalties (20 per match)
+        alt total penalty exceeds 40
+            service->>service: caps penalty at 40
+        end
+        service->>store: writes job.signal_penalty + job_signals rows
+        Note over service,store: persists Job (signal_penalty update) + job_signals
+        alt write error or job limit reached
+            store-->>service: error or batch limit hit
+            service->>store: commits progress so far
+            service-->>client: partial result (processed N, remaining M)
+        end
+    end
+    store-->>service: all writes ok
+    service-->>client: re-score complete
+    Note over client,store: Postcondition: processed jobs have updated signal_penalty; partial progress is not lost
+```
+
+**§6 notes — flags for design and data-model**
+
+- **Ordering note:** Flows 1 and 2 were drawn by `design`. New flows 3–7 follow §4 US order. Flows 1–2 cannot be reordered per skill rules (only-add).
+- **Persist notes for data-model:** `JobFeedback` (note_only flag update), `Signal` (delete cascade to job_signals, enabled flag, field update), `Job` (signal_penalty), `job_signals` (write per match).
+- **AC-11 non-runtime N/A:** All signal operations are filtered by `account_id` through the AccountScoped ORM mixin. No separate runtime flow is needed.
+- **No new ADR flagged:** Penalty cap (40) and partial-save-on-error are already specified in spec §5. No new architecture decision is required.
+
 ## 7. Deployment view
 
 Feature job-feedback не додає нових контейнерів та не змінює інфраструктуру. Всі компоненти працюють у складі існуючого Docker Compose: backend-контейнер обслуговує API та scheduler, frontend-контейнер обслуговує SPA через Caddy.
