@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Newspaper, Search, Building2, Send, FileUser, Mail,
-  Fingerprint, ChartLine, Settings as SettingsIcon,
+  Fingerprint, ChartLine, Settings as SettingsIcon, Zap,
 } from 'lucide-react'
 import api, { authFailure } from './api'
 import { useTheme, themeAttrs, appearanceTitle, MODE_ICON, MODES } from './theme'
@@ -37,6 +37,7 @@ const GROUPS = [
   { label: 'You', items: [
     { to: '/persona', label: 'Persona', ready: true, Icon: Fingerprint },
     { to: '/stats', label: 'Stats', ready: true, Icon: ChartLine },
+    { to: '/signals', label: 'Signals', ready: true, Icon: Zap },
     { to: '/settings', label: 'Settings', ready: true, Icon: SettingsIcon },
     // API docs link lives in the Settings footer instead
   ]},
