@@ -864,6 +864,8 @@ END $$;""",
         "ALTER TABLE searches ALTER COLUMN country SET DEFAULT 'usa'",
         # Language requirements extracted from job descriptions (language_extractor.py)
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lang_requirements JSONB",
+        # job-feedback: sum of signal penalties per job, capped at 40 (AC-14).
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS signal_penalty INTEGER NOT NULL DEFAULT 0",
     ] + ACCOUNT_INDEX_STATEMENTS
     # The account_id columns go first: every ORM query below selects them, so on an
     # existing database they must exist before any model is loaded.

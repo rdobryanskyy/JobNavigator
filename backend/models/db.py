@@ -386,6 +386,9 @@ class Job(AccountScoped, Base):
     saved = Column(Boolean, default=False)
     status = Column(String, default="new")  # new | saved | applied | skip | ignored | duplicate
     discovered_at = Column(DateTime(timezone=True), default=utcnow)
+    # job-feedback: sum of penalties for triggered active signals, capped at 40 (AC-14).
+    # Feed sorts by best_cv_score - signal_penalty. Set by batch_rescore.py.
+    signal_penalty = Column(Integer, nullable=False, default=0)
 
     # Computed in SQL without loading the deferred blob columns; .columns[0] reaches
     # the raw Column since .isnot on the deferred() property itself yields NotImplemented.
@@ -775,6 +778,81 @@ class TracerClickEvent(Base):
     referrer_host = Column(String, nullable=True)
     ip_hash = Column(String, nullable=True)
     is_likely_bot = Column(Boolean, default=False)
+
+
+# ── Job Feedback (feature: job-feedback) ─────────────────────────────────────
+# Valid Signal category values (must match openapi.yaml SignalCategory enum).
+SIGNAL_CATEGORIES = (
+    "language_gap",
+    "domain_mismatch",
+    "seniority_mismatch",
+    "location_mismatch",
+    "certification_missing",
+    "other",
+)
+
+
+class JobFeedback(AccountScoped, Base):
+    """Free-text feedback that a Job Seeker writes for a job. Multiple rows per job
+    are allowed. note_only=True when LLM cannot extract structured signals (AC-09, AC-15).
+    ix_job_feedback_account_id is created automatically by _account_fk(index=True)."""
+
+    __tablename__ = "job_feedback"
+    __table_args__ = (
+        Index("ix_job_feedback_account_job", "account_id", "job_id"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False)
+    text = Column(Text, nullable=False)
+    note_only = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class Signal(AccountScoped, Base):
+    """One confirmed hard-blocker in the Signal Store. Only confirmed signals are stored
+    (ADR-0005). enabled=False keeps the row but excludes it from scoring (AC-05).
+    UNIQUE(account_id, category, normalized_value) prevents duplicates (AC-07).
+    ix_signals_account_id is created automatically by _account_fk(index=True)."""
+
+    __tablename__ = "signals"
+    __table_args__ = (
+        Index("ix_signals_account_enabled", "account_id", "enabled"),
+        Index("ix_signals_source_feedback_id", "source_feedback_id"),
+        UniqueConstraint("account_id", "category", "normalized_value",
+                         name="uq_signals_account_category_value"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    category = Column(String(32), nullable=False)
+    normalized_value = Column(Text, nullable=False)
+    source_feedback_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("job_feedback.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    enabled = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class JobSignal(Base):
+    """Join table: records which signals fired against a job during Batch Re-score.
+    Writes are idempotent via UNIQUE(job_id, signal_id) ON CONFLICT DO NOTHING (AC-08)."""
+
+    __tablename__ = "job_signals"
+    __table_args__ = (
+        Index("ix_job_signals_job_id", "job_id"),
+        Index("ix_job_signals_signal_id", "signal_id"),
+        UniqueConstraint("job_id", "signal_id", name="uq_job_signals_job_signal"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False)
+    signal_id = Column(UUID(as_uuid=True), ForeignKey("signals.id", ondelete="CASCADE"), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
