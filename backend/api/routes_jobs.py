@@ -190,7 +190,8 @@ def list_jobs(
     total = q.count()
 
     if sort_by == "score":
-        q = q.order_by(desc(Job.best_cv_score).nullslast(), Job.id)
+        # Sort by adjusted score: best_cv_score - signal_penalty (AC-10 / job-feedback).
+        q = q.order_by(desc(Job.best_cv_score - Job.signal_penalty).nullslast(), Job.id)
     elif sort_by == "salary":
         q = q.order_by(desc(Job.salary_max).nullslast(), Job.id)
     elif sort_by == "company":
@@ -211,6 +212,21 @@ def list_jobs(
         for jid, rid in rows:
             if jid not in tailored_map:
                 tailored_map[jid] = rid
+
+    # Batch triggered signal categories for signal badge tooltip (AC-10, job-feedback).
+    from backend.models.db import JobSignal as _JobSignal, Signal as _Signal
+    signal_categories_map: dict = {}
+    if job_ids:
+        sig_rows = (
+            db.query(_JobSignal.job_id, _Signal.category)
+            .join(_Signal, _JobSignal.signal_id == _Signal.id)
+            .filter(_JobSignal.job_id.in_(job_ids))
+            .all()
+        )
+        for jid, cat in sig_rows:
+            cats = signal_categories_map.setdefault(str(jid), [])
+            if cat not in cats:
+                cats.append(cat)
 
     # Batch per-job in-flight op lookup (O(N running jobs) once, O(1) per row)
     import backend.job_monitor as _mon
@@ -1552,4 +1568,9 @@ def _job_to_dict(j: Job, tailored_resume_id=None, in_flight: list[str] | None = 
         # Same ops as in_flight, with the run's meta (which résumés a score covers,
         # which base a tailor copies from).
         "in_flight_detail": in_flight_detail or [],
+        # job-feedback: sum of signal penalties capped at 40 (AC-14).
+        # Feed sorts by best_cv_score - signal_penalty when sort_by="score".
+        "signal_penalty": j.signal_penalty if j.signal_penalty is not None else 0,
+        # Categories of signals that fired against this job (AC-10 badge tooltip).
+        "triggered_signal_categories": signal_categories_map.get(str(j.id), []),
     }
