@@ -8,6 +8,7 @@ import { LINK_KINDS, closedTag, linkKindParam, linkTag, openLink } from '../link
 import { isShortcut, track } from '../telemetry'
 import { Button, Card, Check as UICheck, CheckGlyph, CopyGlyph, CrossGlyph, Dot, FooterRow, GlyphBadge, HeaderRow, Heading, Helper, IconButton, Input, kb, Label, Link, Menu, MenuItem, Meter, ModalPanel, NavLink, PageTitle, Pill, Row, Rule, ScoreRing, SearchInput, SectionHead, Segmented, Spinner, TableHead, TableRow, Tag, ZOOM_MAX, ZOOM_MIN, ZoomFloater } from '../ui'
 import TailorNotes from './TailorNotes'
+import FeedbackModal from '../components/FeedbackModal'
 import { ANALYZE, NO_BASES_HINT, SCORE_RESUME, TAILOR, activityText, noScoreSource,feedActivity, flightDetail, flightTypes, ghostTabs, tabBusy, tabBusyHint, tailorMarkTitle } from './feedActivity'
 import { PICK_KEY, clickMods, clickSelection } from './rowSelect'
 import { useApifyBoards, apifySourceLabel } from '../apifyBoards'
@@ -272,6 +273,7 @@ export default function V2JobFeed() {
   const [cvBase, setCvBase] = useState(null)      // selected base résumé id (or 'persona')
   const [cvNotes, setCvNotes] = useState('')      // notes for this tailor (facts and emphasis)
   const [rowMenu, setRowMenu] = useState(null)
+  const [feedbackJob, setFeedbackJob] = useState(null)
   const [headMenu, setHeadMenu] = useState(false)
   const [checked, setChecked] = useState(() => new Set())
   const lastIdx = useRef(null)
@@ -803,8 +805,8 @@ export default function V2JobFeed() {
   // key with preventDefault() even when it closes nothing, and the global Welcome /
   // sign-in overlays above the shell then never see it (R4-E2E-01).
   // No INPUT guard here, so Escape still works from inside a filter menu's search box.
-  const escOpen = menu != null || rowMenu != null || headMenu || shortcutsOpen || picker != null || rescoreJob != null
-  useEscape(() => { setMenu(null); setRowMenu(null); setHeadMenu(false); setShortcutsOpen(false); setPicker(null); setRescoreJob(null) }, !confirm && escOpen)
+  const escOpen = menu != null || rowMenu != null || headMenu || shortcutsOpen || picker != null || rescoreJob != null || feedbackJob != null
+  useEscape(() => { setMenu(null); setRowMenu(null); setHeadMenu(false); setShortcutsOpen(false); setPicker(null); setRescoreJob(null); setFeedbackJob(null) }, !confirm && escOpen)
 
   // keyboard
   useEffect(() => {
@@ -1403,6 +1405,15 @@ export default function V2JobFeed() {
                             : !j.tailored_resume_id ? null : <a href={`/resumes/${j.tailored_resume_id}`} className="v2-rowink" onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/resumes/${j.tailored_resume_id}`) }} title="Open tailored résumé" style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18, margin: '-2px -2px -2px 0', fontSize: 14, lineHeight: 1, color: 'var(--ai)' }}>✦</a>}
                           {/* ui: keep — status badge with background + border + r99: Tag role, not a Label */}
                           {badge && <span style={{ flex: '0 0 auto', fontSize: 9.5, fontWeight: 600, letterSpacing: '.1em', textTransform: 'uppercase', padding: '2px 7px', lineHeight: '14px', borderRadius: 'var(--radius-control)', border: `1px solid ${badge.bd}`, background: badge.bg, color: badge.fg }}>{badge.label}</span>}
+                          {/* signal badge: shown when signal_penalty > 0 (AC-10) */}
+                          {j.signal_penalty > 0 && (
+                            <span
+                              title={j.triggered_signal_categories && j.triggered_signal_categories.length > 0
+                                ? `Signals: ${j.triggered_signal_categories.join(', ')} (−${j.signal_penalty} pts)`
+                                : `Signal penalty: −${j.signal_penalty} pts`}
+                              style={{ flex: '0 0 auto', fontSize: 9.5, fontWeight: 600, letterSpacing: '.06em', padding: '2px 6px', lineHeight: '14px', borderRadius: 'var(--radius-control)', border: '1px solid var(--warn-bd, #d9910030)', background: 'var(--warn-bg, #d9910018)', color: 'var(--warn-fg, #c47a00)', cursor: 'default' }}
+                            >⚡−{j.signal_penalty}</span>
+                          )}
                         </div>
                         <div className="v2-rowink" style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, lineHeight: 1.2, fontWeight: 450, color: 'var(--text-2)', minWidth: 0, marginTop: -2 }}>
                           {/* company keeps its width (up to 230px); the location line is what shrinks */}
@@ -1456,6 +1467,7 @@ export default function V2JobFeed() {
                               <MenuItem key={label} hint={key} hintMono onClick={() => { setRowMenu(null); act() }}
                                 style={label === 'Tailor résumé' ? { fontWeight: 600 } : undefined}>{label}</MenuItem>
                             ))}
+                            <MenuItem onClick={() => { setRowMenu(null); setFeedbackJob(j) }}>Add feedback…</MenuItem>
                             <MenuItem danger onClick={() => { setRowMenu(null); ignoreCompany(j) }}
                               style={{ display: j.company ? 'flex' : 'none' }}>Ignore {j.company} everywhere</MenuItem>
                           </Menu>
@@ -1991,6 +2003,14 @@ export default function V2JobFeed() {
               <Button variant="ai" size="sm" onClick={runRescore} disabled={!rescoreSel.length} title={rescoreSel.length ? undefined : 'Pick at least one résumé'}>Run scoring</Button>
             </FooterRow>
         </ModalPanel>
+      )}
+
+      {feedbackJob && (
+        <FeedbackModal
+          job={feedbackJob}
+          onClose={() => setFeedbackJob(null)}
+          onDone={() => setFeedbackJob(null)}
+        />
       )}
 
       {confirm && <ConfirmDialog {...confirm} onCancel={() => setConfirm(null)} />}
