@@ -69,6 +69,8 @@ def translate_job(
             "translator.service_unavailable",
             "Translation temporarily unavailable. Try again later.",
         )
+    except ValueError as exc:
+        raise APIError(422, f"translator.{exc}", str(exc))
 
     return TranslateResponse(
         translated_text=translated_text,

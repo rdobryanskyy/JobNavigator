@@ -255,3 +255,19 @@ def test_route_description_loading_422(test_db, _client, monkeypatch):
     )
     assert r.status_code == 422
     assert r.json()["code"] == "translator.description_empty"
+
+
+@pytest.mark.parametrize(
+    "bad_lang",
+    ["", "x", "x" * 11],
+    ids=["empty", "too_short", "too_long"],
+)
+def test_route_target_lang_boundary_422(test_db, _client, monkeypatch, bad_lang):
+    """POST /translate returns 422 when target_lang fails length validation."""
+    _mock_translate(monkeypatch)
+    job = _make_job(test_db, description="Wir suchen einen Software Engineer.")
+    r = _client.post(
+        f"/api/jobs/{job.id}/translate",
+        json={"target_lang": bad_lang},
+    )
+    assert r.status_code == 422

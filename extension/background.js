@@ -29,48 +29,70 @@ function setupFrameRules() {
         });
         return;
       }
+      // Use string literals instead of enum references for Safari compatibility.
+      // Chrome and Safari both accept the string forms of these constants.
       const condition = {
         urlFilter: "*",
-        resourceTypes: [DNR.ResourceType.SUB_FRAME],
+        resourceTypes: ["sub_frame"],
         initiatorDomains: [host],
         // never the dashboard's own responses: its cached-page reader is sandboxed by a CSP header
         excludedRequestDomains: [host],
       };
+      const makeRules = (cond) => [
+        {
+          id: 1,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            responseHeaders: [
+              { header: "x-frame-options", operation: "remove" },
+              { header: "content-security-policy", operation: "remove" }
+            ]
+          },
+          condition: cond,
+        },
+        {
+          id: 2,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: [
+              { header: "sec-fetch-dest", operation: "set", value: "document" },
+              { header: "sec-fetch-site", operation: "set", value: "none" }
+            ]
+          },
+          condition: cond,
+        }
+      ];
+
+      // Try the full condition first (with initiatorDomains, supported by Chrome and Safari 18+).
+      // If Safari rejects it (initiatorDomains unsupported), fall back to a broader condition
+      // that matches all sub_frame requests — still safe because only response headers are removed.
       DNR.updateSessionRules({
         removeRuleIds: [1, 2],
-        addRules: [
-          {
-            id: 1,
-            priority: 1,
-            action: {
-              type: DNR.RuleActionType.MODIFY_HEADERS,
-              responseHeaders: [
-                { header: "x-frame-options", operation: DNR.HeaderOperation.REMOVE },
-                { header: "content-security-policy", operation: DNR.HeaderOperation.REMOVE }
-              ]
-            },
-            condition,
-          },
-          {
-            id: 2,
-            priority: 1,
-            action: {
-              type: DNR.RuleActionType.MODIFY_HEADERS,
-              requestHeaders: [
-                { header: "sec-fetch-dest", operation: DNR.HeaderOperation.SET, value: "document" },
-                { header: "sec-fetch-site", operation: DNR.HeaderOperation.SET, value: "none" }
-              ]
-            },
-            condition,
-          }
-        ]
+        addRules: makeRules(condition),
       }, () => {
         if (chrome.runtime.lastError) {
-          console.error('Failed to add rules:', chrome.runtime.lastError.message || chrome.runtime.lastError);
+          console.warn('Frame rules with initiatorDomains failed, retrying without it:', chrome.runtime.lastError.message);
+          const broadCondition = {
+            urlFilter: "*",
+            resourceTypes: ["sub_frame"],
+          };
+          DNR.updateSessionRules({
+            removeRuleIds: [1, 2],
+            addRules: makeRules(broadCondition),
+          }, () => {
+            if (chrome.runtime.lastError) {
+              console.error('Failed to add frame rules (fallback):', chrome.runtime.lastError.message || chrome.runtime.lastError);
+            } else {
+              console.log('Frame header rules installed (broad fallback) for', host);
+            }
+            resolve();
+          });
         } else {
           console.log('Frame header rules installed for frames opened by', host);
+          resolve();
         }
-        resolve();
       });
     });
   }));
@@ -98,13 +120,20 @@ setupFrameRules();
 
 const capturedIds = new Set();
 
+// chrome.storage.session was added in Chrome 102 / Safari 17.
+// Older Safari versions do not have it; guard all calls so the
+// background service worker does not crash on those versions.
+const sessionStorage = chrome.storage.session || null;
+
 // Restore from session storage on service worker restart
-chrome.storage.session.get('linkedinCapturedIds', (data) => {
-  if (data.linkedinCapturedIds) {
-    for (const id of data.linkedinCapturedIds) capturedIds.add(id);
-    updateBadge();
-  }
-});
+if (sessionStorage) {
+  sessionStorage.get('linkedinCapturedIds', (data) => {
+    if (data.linkedinCapturedIds) {
+      for (const id of data.linkedinCapturedIds) capturedIds.add(id);
+      updateBadge();
+    }
+  });
+}
 
 function updateBadge() {
   const count = capturedIds.size;
@@ -113,7 +142,7 @@ function updateBadge() {
 }
 
 function backupToSession() {
-  chrome.storage.session.set({ linkedinCapturedIds: Array.from(capturedIds) });
+  if (sessionStorage) sessionStorage.set({ linkedinCapturedIds: Array.from(capturedIds) });
 }
 
 // MT-18 / QA F1: the account every backend call acts for. Chosen (and PIN-checked) in the

@@ -1,0 +1,62 @@
+{
+  "slug": "translator",
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Implement translator.py domain module",
+      "layer": "domain",
+      "deps": [],
+      "acs": ["AC-05"],
+      "dod": "translate() raises ValueError on empty/too-long input, wraps external errors in TranslationServiceError, and returns nh3-sanitized HTML on success.",
+      "files_hint": [
+        "backend/analyzer/translator.py",
+        "requirements.txt"
+      ]
+    },
+    {
+      "id": "T2",
+      "title": "Implement routes_translator.py and wire into main.py",
+      "layer": "ports",
+      "deps": ["T1"],
+      "acs": ["AC-01", "AC-03", "AC-04", "AC-05", "AC-06"],
+      "dod": "POST /api/jobs/{job_id}/translate returns 200 on success, 404 on missing job, 422 on empty/too-long description, and 503 on TranslationServiceError.",
+      "files_hint": [
+        "backend/api/routes_translator.py",
+        "backend/main.py"
+      ]
+    },
+    {
+      "id": "T3",
+      "title": "Write backend tests for translator",
+      "layer": "tests",
+      "deps": ["T2"],
+      "acs": ["AC-01", "AC-03", "AC-04", "AC-05", "AC-06", "AC-07"],
+      "dod": "All 14 tests in test_translator.py pass; external calls are mocked; coverage on translator.py and routes_translator.py is 100%.",
+      "files_hint": [
+        "backend/tests/test_translator.py"
+      ]
+    },
+    {
+      "id": "T4",
+      "title": "Implement TranslateButton.jsx component",
+      "layer": "ui",
+      "deps": [],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-05", "AC-06", "AC-07", "AC-08"],
+      "dod": "Component renders correctly; Translate triggers API call and shows result; Show original restores original text without an API call; error message appears on 503; button is disabled when description is null/empty; dropdown lists all 10 required language codes.",
+      "files_hint": [
+        "frontend/src/components/TranslateButton.jsx"
+      ]
+    },
+    {
+      "id": "T5",
+      "title": "Integrate TranslateButton into JobFeed.jsx",
+      "layer": "ui",
+      "deps": ["T4"],
+      "acs": ["AC-01", "AC-05"],
+      "dod": "Job detail panel shows TranslateButton; translated description and language label appear after success; display resets when the selected job changes.",
+      "files_hint": [
+        "frontend/src/screens/JobFeed.jsx"
+      ]
+    }
+  ]
+}
