@@ -9,6 +9,7 @@ import { isShortcut, track } from '../telemetry'
 import { Button, Card, Check as UICheck, CheckGlyph, CopyGlyph, CrossGlyph, Dot, FooterRow, GlyphBadge, HeaderRow, Heading, Helper, IconButton, Input, kb, Label, Link, Menu, MenuItem, Meter, ModalPanel, NavLink, PageTitle, Pill, Row, Rule, ScoreRing, SearchInput, SectionHead, Segmented, Spinner, TableHead, TableRow, Tag, ZOOM_MAX, ZOOM_MIN, ZoomFloater } from '../ui'
 import TailorNotes from './TailorNotes'
 import FeedbackModal from '../components/FeedbackModal'
+import TranslateButton, { LANG_LABELS } from '../components/TranslateButton'
 import { ANALYZE, NO_BASES_HINT, SCORE_RESUME, TAILOR, activityText, noScoreSource,feedActivity, flightDetail, flightTypes, ghostTabs, tabBusy, tabBusyHint, tailorMarkTitle } from './feedActivity'
 import { PICK_KEY, clickMods, clickSelection } from './rowSelect'
 import { useApifyBoards, apifySourceLabel } from '../apifyBoards'
@@ -291,6 +292,8 @@ export default function V2JobFeed() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [rescoreJob, setRescoreJob] = useState(null)
+  const [displayedDescription, setDisplayedDescription] = useState(null)
+  const [displayedLang, setDisplayedLang] = useState(null)
   const [rescoreOpts, setRescoreOpts] = useState([])
   const [rescoreSel, setRescoreSel] = useState([])
   const [rescoreDepth, setRescoreDepth] = useState('full')
@@ -569,6 +572,13 @@ export default function V2JobFeed() {
     setDetail((d) => (d && idSet.has(d.id) ? { ...d, ...changes } : d))
   }, [leavesView, loadMore, focusJob])
   const patchLocal = useCallback((id, changes) => patchLocalMany([id], changes), [patchLocalMany])
+
+  // Reset translation state when the user selects a different job (T5, AC-01).
+  useEffect(() => {
+    setDisplayedDescription(null)
+    setDisplayedLang(null)
+  }, [detail?.id])
+
   const patchRemote = useCallback(async (job, changes) => {
     patchLocal(job.id, changes)
     // Report the outcome so callers only announce success once the PATCH lands; the body is handed back too —
@@ -884,8 +894,22 @@ export default function V2JobFeed() {
     }, FRAME_LOAD_MS)
     return () => clearTimeout(t)
   }, [frameSrc, frameJobId])
-  const settleFrame = useCallback((id) => {
+  const settleFrame = useCallback((id, el) => {
     frameDoneRef.current = true
+    // Safari fires onLoad with about:blank when X-Frame-Options blocks the iframe,
+    // rather than onError. Detect this: a successfully loaded cross-origin page throws
+    // SecurityError on contentDocument access; about:blank is same-origin and readable.
+    if (el) {
+      try {
+        const href = el.contentDocument?.location?.href
+        if (href === 'about:blank') {
+          // Frame was blocked — show the blocked panel instead of a blank iframe.
+          setFrameDeadId(id)
+        }
+      } catch (_) {
+        // SecurityError: cross-origin content loaded successfully — nothing to do.
+      }
+    }
     setFrameLoadId((c) => (c === id ? null : c))
   }, [])
 
@@ -1575,6 +1599,7 @@ export default function V2JobFeed() {
                               ['Rescore', 'r', () => openRescore(d)],
                               ['Cover letter ↗', 'c', () => navigate(`/cover-letters?job=${d.id}`)],
                               ['Copy résumé with tracked links', '', () => setPicker({ mode: 'copy', jobs: [d] })],
+                              ['Add feedback…', '', () => setFeedbackJob(d)],
                             ].map(([label, key, act, bold]) => (
                               <MenuItem key={label} hint={key} hintMono onClick={() => { setHeadMenu(false); act() }}
                                 style={bold ? { color: 'var(--text)', fontWeight: 600 } : undefined}>{label}</MenuItem>
@@ -1806,6 +1831,30 @@ export default function V2JobFeed() {
               {/* posting area — always mounted (display toggled, not unmounted) so the
                   iframe isn't reloaded each time the report is opened/closed */}
               <div style={{ flex: 1, minHeight: 0, overflow: 'auto', display: reportCovers ? 'none' : 'flex', flexDirection: 'column' }} className="v2-scroll">
+                  {/* translate strip — description display and TranslateButton (translator feature) */}
+                  {d && (
+                    <div style={{ flex: '0 0 auto', borderBottom: '1px solid var(--line)', padding: '10px 30px' }}>
+                      {displayedLang && (
+                        <div style={{ marginBottom: 6, fontSize: 12, color: 'var(--accent)', fontWeight: 500 }}>
+                          Translated to: {LANG_LABELS[displayedLang] || displayedLang}
+                        </div>
+                      )}
+                      {(displayedDescription || d.description) && (
+                        <div
+                          style={{ fontSize: 13, lineHeight: '20px', color: 'var(--text-2)', maxHeight: 220, overflow: 'auto', marginBottom: 10 }}
+                          dangerouslySetInnerHTML={{ __html: displayedDescription || d.description }}
+                        />
+                      )}
+                      <TranslateButton
+                        jobId={d.id}
+                        description={d.description}
+                        onTranslated={(text, lang) => {
+                          setDisplayedDescription(text)
+                          setDisplayedLang(lang)
+                        }}
+                      />
+                    </div>
+                  )}
                   {/* live / cached posting — full-bleed iframe */}
                   <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                     {dCached && !__DEMO__ && (
@@ -1841,7 +1890,7 @@ export default function V2JobFeed() {
                         {/* same wrapper-clips-the-scaled-frame pattern as the cached branch */}
                         <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
                           <iframe key={`${frameJobId}|${frameSrc}`} title="posting" src={frameSrc}
-                            onLoad={() => settleFrame(frameJobId)} onError={() => settleFrame(frameJobId)}
+                            onLoad={(e) => settleFrame(frameJobId, e.target)} onError={() => settleFrame(frameJobId)}
                             sandbox="allow-scripts allow-popups allow-forms allow-same-origin"
                             style={{ position: 'absolute', top: 0, left: 0, border: 'none', background: 'var(--iframe-bg)', ...zoomStyle }} />
                         </div>
@@ -1863,7 +1912,7 @@ export default function V2JobFeed() {
                           {/* ui: keep — dashed 44px warning glyph, not an add-line */}
                           <div style={{ width: 44, height: 44, border: '1px dashed var(--edge)', borderRadius: 'var(--radius-control)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 15, color: 'var(--muted)' }}>▲</div>
                           <Heading>This page can't be shown here</Heading>
-                          <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--text-2)' }}>{d.company} does not allow its page to be shown inside another site. {dCached ? 'You applied to this role, so a cached snapshot is available.' : 'Open it in a new tab, or install the Navigator extension, which removes that restriction.'}</span>
+                          <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--text-2)' }}>{d.company} does not allow its page to be shown inside another site. {dCached ? 'You applied to this role, so a cached snapshot is available.' : extActive ? 'Open it in a new tab. The extension is active but this site still blocks embedding.' : 'Open it in a new tab, or install the Navigator extension, which removes that restriction.'}</span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 3 }}>
                             {/* round 9: `Button href` renders the real anchor this
                                 needed, on the primary button's own paint (which is
