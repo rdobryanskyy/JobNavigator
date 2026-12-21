@@ -36,5 +36,7 @@ lxml>=6.1.0
 linkedin-api @ git+https://github.com/vesaias/linkedin-api@988dc61d4b83f1138109cae5e9f82ad995ad2de8
 Jinja2>=3.1.0
 mcp==2.3.0  # MCP server at /api/mcp (backend/mcp_server.py)
+deep-translator==1.11.4  # free Google Translate backend (ADR-0001)
+nh3==0.3.8               # HTML sanitization for translated content (ADR-0002)
 pytest==9.0.3
 pytest-asyncio==1.3.0

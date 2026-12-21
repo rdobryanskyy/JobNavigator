@@ -31,6 +31,7 @@ from backend.api.routes_accounts import router as accounts_router
 from backend.api.routes_gmail import router as gmail_router
 from backend.api.routes_generate_batch import router as generate_batch_router
 from backend.api.routes_feedback import router as feedback_router
+from backend.api.routes_translator import router as translator_router
 from backend.scraper._shared.link_kinds import job_link
 
 logging.basicConfig(level=logging.INFO)
@@ -725,6 +726,7 @@ app.include_router(accounts_router, prefix="/api")
 app.include_router(gmail_router, prefix="/api")
 app.include_router(generate_batch_router, prefix="/api")
 app.include_router(feedback_router, prefix="/api")
+app.include_router(translator_router, prefix="/api")
 
 # MCP server (read tools) for MCP clients; behind the same auth middleware as the API.
 try:
