@@ -28,11 +28,10 @@ ticket: ""
 
 1. **nh3 (ammonia binding)** — Rust-бібліотека ammonia з Python-binding. Швидкий whitelist-based sanitizer. Видаляє `<script>`, `<iframe>`, event handlers. Зберігає форматування (`<p>`, `<ul>`, `<a>`, `<strong>`). ~0.1 ms на документ.
 2. **bleach** — Python HTML sanitizer на базі html5lib. Whitelist-based. Deprecated з 2023 року, але ще працює. Повільніший за nh3 (~10x).
-3. **Strip all HTML before translation** — Видалити весь HTML перед надсиланням до Google Translate. Повернути plain text. 0 XSS за визначенням, але втрачається все форматування.
 
 ## Decision outcome
 
-**Chosen:** Option 1 — nh3. Задовольняє вимогу 0 XSS з мінімальною latency (~0.1 ms). Зберігає HTML-форматування, що важливо для читабельності перекладених описів. nh3 — активно підтримуваний проєкт (на відміну від deprecated bleach). Strip-all підхід (option 3) занадто обмежувальний — втрата форматування погіршує UX.
+**Chosen:** Option 1 — nh3. Задовольняє вимогу 0 XSS з мінімальною latency (~0.1 ms). Зберігає HTML-форматування, що важливо для читабельності перекладених описів. nh3 — активно підтримуваний проєкт (на відміну від deprecated bleach).
 
 ## Consequences
 

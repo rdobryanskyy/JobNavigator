@@ -213,6 +213,11 @@ The ADR files are in `docs/features/translator/adr/NNNN-<title>.md`.
 - **Then:** 0 XSS-вразливостей у відповіді (spec §6 NFR)
 - **How verify:** `nh3.clean()` на кожній відповіді. Unit test з payload `<script>alert(1)</script>` — на виході немає `<script>`.
 
+**QG-4. Input size limit**
+- **When:** Job Seeker запитує переклад опису вакансії
+- **Then:** Backend приймає тільки описи ≤ 5000 characters per request (spec §6 NFR). Запити з довшим текстом отримують HTTP 422.
+- **How verify:** Backend validation перед викликом перекладу. Unit test з текстом 5001 символ — повертає 422.
+
 ## 11. Risks and technical debt
 
 | Risk / debt | Severity | Mitigation | Owner |
