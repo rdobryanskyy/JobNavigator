@@ -1,0 +1,232 @@
+openapi: "3.1.0"
+
+info:
+  title: translator API
+  version: "1.0.0"
+  description: >
+    REST contract for the translator feature. The endpoint lets the authenticated
+    Job Seeker request an on-demand translation of a job description into a chosen
+    target language. The backend reads the description from PostgreSQL, calls
+    Google Translate via deep-translator, sanitizes the returned HTML with nh3,
+    and returns the translated text. No translation history is stored.
+    All endpoints require a Bearer token.
+
+servers:
+  - url: http://localhost:8000
+    description: Local development (FastAPI backend)
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: translator
+    description: On-demand translation of job descriptions.
+
+# ---------------------------------------------------------------------------
+# Components
+# ---------------------------------------------------------------------------
+components:
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: >
+        API key passed as a Bearer token. Set via the INITIAL_API_KEY
+        environment variable on first run.
+
+  schemas:
+
+    # --- Shared error envelope -------------------------------------------
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: >
+            Neutral error code in the form module.error_name (snake_case).
+            Example: translator.job_not_found, translator.service_unavailable.
+        message:
+          type: string
+          description: Human-readable error message.
+        details:
+          description: Optional structured detail object.
+          oneOf:
+            - type: object
+            - type: "null"
+      example:
+        code: translator.service_unavailable
+        message: "Translation temporarily unavailable. Try again later."
+        details: null
+
+    # --- TranslateRequest ------------------------------------------------
+    TranslateRequest:
+      type: object
+      required: [target_lang]
+      properties:
+        target_lang:
+          type: string
+          minLength: 2
+          maxLength: 10
+          description: >
+            BCP 47 / deep-translator language code for the translation target.
+            AC-07 requires the UI to offer at least these codes:
+            en (English), de (German), uk (Ukrainian), es (Spanish),
+            fr (French), pl (Polish), tr (Turkish), ar (Arabic),
+            zh-CN (Chinese Simplified), pt (Portuguese).
+            Any code accepted by GoogleTranslator is valid.
+            Origin: validated by the route before the external call.
+      example:
+        target_lang: "en"
+
+    # --- TranslateResponse -----------------------------------------------
+    TranslateResponse:
+      type: object
+      required: [translated_text, target_lang]
+      properties:
+        translated_text:
+          type: string
+          description: >
+            Translated job description. The HTML is sanitized by nh3.clean()
+            before the backend returns it (ADR-0002). Script tags, iframe tags,
+            and event handlers are removed.
+            Origin: derived from jobs.description Text, translated via
+            deep-translator GoogleTranslator.
+        target_lang:
+          type: string
+          description: >
+            The language code that was used for this translation.
+            Echoed from the request to let the frontend display the language label.
+            Origin: validated input — same value as TranslateRequest.target_lang.
+      example:
+        translated_text: "<p>We are looking for a Senior Software Engineer…</p>"
+        target_lang: "en"
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+paths:
+
+  # =========================================================================
+  # US-01, US-02, US-05: Translate a job description
+  # =========================================================================
+  /api/jobs/{job_id}/translate:
+    post:
+      operationId: translateJobDescription
+      summary: Translate a job description
+      tags: [translator]
+      description: >
+        Reads the description of the job identified by job_id from PostgreSQL,
+        sends it to Google Translate via deep-translator, sanitizes the result
+        with nh3, and returns the translated text.
+
+        The backend validates that the description is not empty (AC-05, AC-06)
+        and that its length does not exceed 5000 characters (spec §6 NFR, QG-4).
+        Each call is stateless — no translation history is stored (spec §3).
+
+        US-03 (Show original) is handled entirely on the frontend by preserving
+        the original text in component state. It does not call this endpoint.
+        US-05 (re-translate to a different language) calls this endpoint again
+        with the new target_lang; the frontend always sends the original
+        description from state, not the current translation (AC-08, sad.md §4).
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: >
+            PK of the job whose description to translate.
+            Origin: jobs.id UUID (data-model.md, Job entity).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranslateRequest'
+            example:
+              target_lang: "en"
+      responses:
+        '200':
+          description: >
+            Translation complete. translated_text contains the sanitized HTML.
+            The frontend replaces the displayed description and shows the
+            language label (AC-01).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TranslateResponse'
+              example:
+                translated_text: "<p>We are looking for a Senior Software Engineer…</p>"
+                target_lang: "en"
+        '401':
+          description: >
+            Unauthenticated request (AC-04). The existing Bearer token middleware
+            rejects the call before it reaches the route handler.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: auth.unauthorized
+                message: "Authentication required."
+                details: null
+        '404':
+          description: Job not found — no row with the given job_id exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: translator.job_not_found
+                message: "Job not found."
+                details: null
+        '422':
+          description: >
+            Input validation failed. Two causes:
+
+            1. description_empty (AC-05, AC-06): the job description is null
+               or an empty string. This covers both a permanently empty
+               description (AC-05) and a description that has not yet finished
+               loading (AC-06). The frontend distinguishes the two cases by
+               checking the job status field and showing the appropriate message
+               ("No text to translate" vs. "Description is still loading").
+
+            2. description_too_long (spec §6 NFR, QG-4): the description exceeds
+               5000 characters. The backend checks len(description) before it
+               calls the external service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                description_empty:
+                  summary: Description is null or empty
+                  value:
+                    code: translator.description_empty
+                    message: "No description to translate."
+                    details: null
+                description_too_long:
+                  summary: Description exceeds 5000 characters
+                  value:
+                    code: translator.description_too_long
+                    message: "Description exceeds 5000 characters. Translation is not possible."
+                    details:
+                      max_length: 5000
+                      actual_length: 5241
+        '503':
+          description: >
+            Translation service unavailable or throttled (AC-03). The backend
+            received an exception from deep-translator GoogleTranslator. The
+            frontend shows the Job Seeker: "Translation temporarily unavailable,
+            try again later."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: translator.service_unavailable
+                message: "Translation temporarily unavailable. Try again later."
+                details: null
