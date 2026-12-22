@@ -255,6 +255,7 @@ def list_jobs(
             also_on=also_on.get(j.id, []),
             same_role_skipped=skipped.get(j.id),
             copy_of=origins.get(j.id),
+            signal_categories_map=signal_categories_map,
         )
         for j in jobs
     ]
@@ -1497,7 +1498,8 @@ def _skipped_roles(db, jobs) -> dict:
 def _job_to_dict(j: Job, tailored_resume_id=None, in_flight: list[str] | None = None,
                  in_flight_detail: list[dict] | None = None, names: dict | None = None,
                  also_on: list | None = None, same_role_skipped: dict | None = None,
-                 copy_of: dict | None = None) -> dict:
+                 copy_of: dict | None = None,
+                 signal_categories_map: dict | None = None) -> dict:
     """`names` is {résumé id: name} for the account (score_keys.resume_names), loaded once by a
     list caller; a single job loads it itself."""
     from backend.analyzer.score_keys import display, resume_names
@@ -1572,5 +1574,5 @@ def _job_to_dict(j: Job, tailored_resume_id=None, in_flight: list[str] | None = 
         # Feed sorts by best_cv_score - signal_penalty when sort_by="score".
         "signal_penalty": j.signal_penalty if j.signal_penalty is not None else 0,
         # Categories of signals that fired against this job (AC-10 badge tooltip).
-        "triggered_signal_categories": signal_categories_map.get(str(j.id), []),
+        "triggered_signal_categories": (signal_categories_map or {}).get(str(j.id), []),
     }

@@ -31,11 +31,11 @@ describe('TranslateButton — LANGUAGES array (AC-07)', () => {
   const requiredCodes = ['en', 'de', 'uk', 'es', 'fr', 'pl', 'tr', 'ar', 'zh-CN', 'pt']
 
   it.each(requiredCodes)('contains language code "%s"', (code) => {
-    expect(btnSrc).toContain(`value: '${code}'`)
+    expect(btnSrc).toContain(`['${code}',`)
   })
 
   it('has at least 10 entries', () => {
-    const matches = btnSrc.match(/\{ value: '/g)
+    const matches = btnSrc.match(/\['.+?',\s+'.+?'\]/g)
     expect(matches.length).toBeGreaterThanOrEqual(10)
   })
 })
@@ -120,6 +120,30 @@ describe('TranslateButton — disabled state (AC-05, AC-06)', () => {
 
   it('shows tooltip when empty', () => {
     expect(btnSrc).toContain("title={isEmpty ? 'No text to translate' : undefined}")
+  })
+})
+
+// ---------------------------------------------------------------------------
+// BUG FIX: LANGUAGES must use [value, label] tuples, not {value, label} objects.
+// The Select component (ui.jsx) indexes options as o[0] and o[1].
+// ---------------------------------------------------------------------------
+describe('TranslateButton — LANGUAGES tuple format (AC-07 fix)', () => {
+  it('uses tuple format [value, label] not object format {value, label}', () => {
+    // The Select component reads o[0] for the value and o[1] for the label.
+    // Object format { value: 'en' } makes o[0] undefined → empty dropdown.
+    expect(btnSrc).toContain("['en',")
+    expect(btnSrc).not.toMatch(/\{ value: 'en'/)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// BUG FIX: description box must preserve line breaks for readability.
+// ---------------------------------------------------------------------------
+describe('JobFeed — description formatting in translate strip', () => {
+  it('has whiteSpace style on the description div', () => {
+    // Without whiteSpace: 'pre-line', plain-text newlines collapse
+    // into a wall of text that is hard to read.
+    expect(feedSrc).toMatch(/whiteSpace:\s*'pre-line'/)
   })
 })
 

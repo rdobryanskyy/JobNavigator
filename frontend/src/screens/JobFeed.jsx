@@ -9,7 +9,7 @@ import { isShortcut, track } from '../telemetry'
 import { Button, Card, Check as UICheck, CheckGlyph, CopyGlyph, CrossGlyph, Dot, FooterRow, GlyphBadge, HeaderRow, Heading, Helper, IconButton, Input, kb, Label, Link, Menu, MenuItem, Meter, ModalPanel, NavLink, PageTitle, Pill, Row, Rule, ScoreRing, SearchInput, SectionHead, Segmented, Spinner, TableHead, TableRow, Tag, ZOOM_MAX, ZOOM_MIN, ZoomFloater } from '../ui'
 import TailorNotes from './TailorNotes'
 import FeedbackModal from '../components/FeedbackModal'
-import TranslateButton, { LANG_LABELS } from '../components/TranslateButton'
+import TranslateButton from '../components/TranslateButton'
 import { ANALYZE, NO_BASES_HINT, SCORE_RESUME, TAILOR, activityText, noScoreSource,feedActivity, flightDetail, flightTypes, ghostTabs, tabBusy, tabBusyHint, tailorMarkTitle } from './feedActivity'
 import { PICK_KEY, clickMods, clickSelection } from './rowSelect'
 import { useApifyBoards, apifySourceLabel } from '../apifyBoards'
@@ -1841,11 +1841,12 @@ export default function V2JobFeed() {
                       )}
                       {(displayedDescription || d.description) && (
                         <div
-                          style={{ fontSize: 13, lineHeight: '20px', color: 'var(--text-2)', maxHeight: 220, overflow: 'auto', marginBottom: 10 }}
+                          style={{ fontSize: 13, lineHeight: '20px', color: 'var(--text-2)', whiteSpace: 'pre-line', maxHeight: 220, overflow: 'auto', marginBottom: 10 }}
                           dangerouslySetInnerHTML={{ __html: displayedDescription || d.description }}
                         />
                       )}
                       <TranslateButton
+                        key={d.id}
                         jobId={d.id}
                         description={d.description}
                         onTranslated={(text, lang) => {

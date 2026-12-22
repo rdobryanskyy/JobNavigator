@@ -25,19 +25,19 @@ import api from '../api'
 import { Button, Helper, Select, Spinner } from '../ui'
 
 const LANGUAGES = [
-  { value: 'en',    label: 'English' },
-  { value: 'de',    label: 'German' },
-  { value: 'uk',    label: 'Ukrainian' },
-  { value: 'es',    label: 'Spanish' },
-  { value: 'fr',    label: 'French' },
-  { value: 'pl',    label: 'Polish' },
-  { value: 'tr',    label: 'Turkish' },
-  { value: 'ar',    label: 'Arabic' },
-  { value: 'zh-CN', label: 'Chinese (Simplified)' },
-  { value: 'pt',    label: 'Portuguese' },
+  ['en',    'English'],
+  ['de',    'German'],
+  ['uk',    'Ukrainian'],
+  ['es',    'Spanish'],
+  ['fr',    'French'],
+  ['pl',    'Polish'],
+  ['tr',    'Turkish'],
+  ['ar',    'Arabic'],
+  ['zh-CN', 'Chinese (Simplified)'],
+  ['pt',    'Portuguese'],
 ]
 
-export const LANG_LABELS = Object.fromEntries(LANGUAGES.map((l) => [l.value, l.label]))
+export const LANG_LABELS = Object.fromEntries(LANGUAGES)
 
 export default function TranslateButton({ jobId, description, onTranslated }) {
   const [selectedLang, setSelectedLang] = useState('en')
@@ -71,7 +71,10 @@ export default function TranslateButton({ jobId, description, onTranslated }) {
       if (status === 503) {
         setError('Translation temporarily unavailable, try again later.')
       } else if (status === 422) {
-        setError('No text to translate.')
+        const code = err?.response?.data?.code
+        setError(code === 'translator.description_too_long'
+          ? 'Description is too long to translate (max 5000 characters).'
+          : 'No text to translate.')
       } else {
         setError('Translation failed. Try again later.')
       }
