@@ -13,6 +13,7 @@ from backend.apply.domain.questions import (
 from backend.apply.domain.shapes import FormQuestion, OpenItem, Question
 from backend.apply.domain.text import normalize_text, text_hash
 from backend.apply.domain.timing import _utc, answer_expired, answer_expires_at
+from backend.apply.facts import check_facts
 from backend.models.db import (
     AnswerPhrasing, ApplicationPackage, PackageSnapshot, Submission, VerifiedAnswer, utcnow,
 )
@@ -33,6 +34,11 @@ class CountryMismatch(Exception):
 class AnswerChange:
     answer: VerifiedAnswer | None   # None after a removal
     cancelled_submission_ids: list
+
+
+def _in_form(value: str, options) -> str | None:
+    """The stored value as a question takes it: with options, the equal option or None."""
+    return match_option(value, options) if options else value
 
 
 # ── Find an answer ───────────────────────────────────────────────────────────
@@ -99,8 +105,7 @@ def resolve_question(db, question: FormQuestion, *,
     answer = known or _probable_answer(db, kind, country, text)
     value = None
     if answer is not None:
-        options = question["options"]
-        value = match_option(answer.value, options) if options else answer.value
+        value = _in_form(answer.value, question["options"])
 
     if value is None:
         item = _open_item("answer_missing", question["question_id"])
@@ -200,6 +205,30 @@ def _ask_again(package, answer_id, view: dict | None) -> None:
     if package.status in ("preparing", "ready"):
         package.status, package.reason_code = "needs_input", _REMOVED
         package.reason_detail = None
+
+
+def ask_again_if_outdated(db, package) -> None:
+    """For a draft that opens again: remove each answer that is gone or changed (AC-40).
+
+    A fact is old if the stored answer is no longer its source. The caller commits.
+    """
+    stored = {str(row.id): row
+              for row in db.query(VerifiedAnswer).populate_existing().all()}
+
+    def old_answer(item):
+        row = stored.get(item["verified_answer_id"])
+        return row is None or _in_form(row.value, item.get("options")) != item["value"]
+
+    def old_fact(fact):
+        row = stored.get(fact["source_ref"])
+        return row is None or check_facts([fact], None, [row])[0]["source"] is None
+
+    refs = {a["verified_answer_id"] for a in package.answers
+            if a.get("verified_answer_id") and old_answer(a)}
+    refs |= {f["source_ref"] for f in package.facts
+             if f.get("source") == "verified_answer" and old_fact(f)}
+    for ref in sorted(refs):
+        _ask_again(package, ref, None)
 
 
 # ── Write ────────────────────────────────────────────────────────────────────
@@ -306,6 +335,7 @@ def confirm_fact(db, text: str) -> AnswerChange:
 
 def change_answer(db, answer_id, value) -> AnswerChange | None:
     with _transaction(db):
+        repo_settings._lock_account(db)   # a result must not read the old value (AC-21)
         row = repo_settings.get_answer(db, answer_id)
         if row is None:
             return None
@@ -315,6 +345,7 @@ def change_answer(db, answer_id, value) -> AnswerChange | None:
 
 def remove_answer(db, answer_id) -> AnswerChange | None:
     with _transaction(db):
+        repo_settings._lock_account(db)   # a result must not read a removed answer (AC-21)
         if repo_settings.get_answer(db, answer_id) is None:
             return None
         users = _lock_users(db, answer_id)
