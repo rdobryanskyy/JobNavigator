@@ -185,6 +185,8 @@ ROUTES = {
         CONTENT, [lambda d: (f"/api/resumes/{d.cv}/docx", None)]),
     ("GET", "/api/resumes/{resume_id}/tracer-stats"): (
         CONTENT, [lambda d: (f"/api/resumes/{d.cv}/tracer-stats", None)]),
+    ("POST", "/api/resumes/{resume_id}/score-check"): (   # its report quotes the CV
+        CONTENT, [lambda d: (f"/api/resumes/{d.cv}/score-check", {"depth": "full"})]),
     ("GET", "/api/cover-letters/{cl_id}"): (
         CONTENT, [lambda d: (f"/api/cover-letters/{d.letter}", None)]),
     ("GET", "/api/cover-letters/{cl_id}/pdf"): (
@@ -237,7 +239,6 @@ GET /api/resumes/templates
 GET /api/cover-letters/templates
 POST /api/resumes
 POST /api/resumes/import-pdf
-POST /api/resumes/{resume_id}/score-check
 POST /api/cover-letters
 POST /api/persona/import
 PATCH /api/jobs/{job_id}

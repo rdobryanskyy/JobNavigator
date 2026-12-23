@@ -2028,7 +2028,7 @@ async def _score_resume_impl(resume_id: str, depth: str):
         db.close()
 
 
-@router.post("/{resume_id}/score-check", status_code=202)
+@router.post("/{resume_id}/score-check", status_code=202, dependencies=[Depends(guard_resume)])
 async def score_check(resume_id: str, request_body: dict = None, db: Session = Depends(get_db)):
     """Score a tailored resume against its linked job in the background, returning 202 + run_id trackable via GET /api/monitor/active (job_type=score_resume); the result lands in the job's cv_scores under 'Tailored'."""
     import uuid as _uuid

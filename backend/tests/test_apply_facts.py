@@ -313,10 +313,10 @@ def test_long_external_text_stays_fast(unit):
     long_text = (unit * 100_000)[:100_000] + "!"
     importlib.import_module("backend.apply.facts")
 
-    started = time.perf_counter()
+    started = time.process_time()   # CPU time: a busy computer does not fail the test
     check([long_text, CONTROL])
 
-    assert time.perf_counter() - started < 3
+    assert time.process_time() - started < 3
 
 
 # ── second cycle: the probe texts of the review and texts of the same class ───
@@ -1034,9 +1034,9 @@ def test_a_claim_with_a_wrong_type_has_no_source(text):
 def test_a_long_cv_text_stays_fast(unit):
     text = (unit * 100_000)[:100_000]
     cv = cv_with(text, summary=text, skills=text, languages=[text])
-    started = time.perf_counter()
+    started = time.process_time()   # CPU time: a busy computer does not fail the test
     check([CONTROL, "I have 8 years of Rust experience."], cv=cv)
-    assert time.perf_counter() - started < 3
+    assert time.process_time() - started < 3
 
 
 # ── fifth cycle: the probe texts of the fourth review ─────────────────────────
