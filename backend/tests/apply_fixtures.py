@@ -4,7 +4,6 @@ Each helper adds and commits one row for the current account. The model imports 
 functions, so a test without a model fails alone.
 """
 import hashlib
-import json
 import uuid
 from datetime import datetime, timezone
 
@@ -36,20 +35,14 @@ def make_package(db, job, **kw):
 
 
 def make_snapshot(db, package, **kw):
-    """A copy with a small PDF and the SHA-256 of its content.
-
-    The canonical form of the hash is not in the design. Use the function of
-    backend/apply/snapshots.py here when it exists.
-    """
+    """A copy with a small PDF and the SHA-256 of its content."""
+    from backend.apply.snapshots import snapshot_hash
     from backend.models.db import PackageSnapshot
-    values = dict(package_id=package.id, version=1, cv_pdf=PDF, cover_letter_pdf=LETTER_PDF,
-                  answers=[], consents=[], facts=[], job_text="backend developer",
-                  form_text="first name", form_url="https://jobs.example.test/apply")
-    values.update(kw)
-    content = {k: v.hex() if isinstance(v, bytes) else v for k, v in values.items()
-               if k not in ("package_id", "version", "sha256")}
-    values.setdefault("sha256", hashlib.sha256(
-        json.dumps(content, sort_keys=True, default=str).encode()).hexdigest())
+    content = dict(cv_pdf=PDF, cover_letter_pdf=LETTER_PDF, answers=[], consents=[], facts=[],
+                   job_text="backend developer", form_text="first name",
+                   form_url="https://jobs.example.test/apply")
+    values = {**content, "package_id": package.id, "version": 1, **kw}
+    values.setdefault("sha256", snapshot_hash(**{name: values[name] for name in content}))
     return _save(db, PackageSnapshot(**values))
 
 
