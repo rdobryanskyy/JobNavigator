@@ -4,6 +4,7 @@
 #   bash tests/e2e/run.sh            # every case
 #   bash tests/e2e/run.sh modals     # only cases whose name contains "modals"
 #   JN_E2E_LIVE=1 bash tests/e2e/run.sh flows
+#   JN_PYTHON=… bash tests/e2e/run.sh apply   # automatic application, on its own temporary stack
 #
 # Copies tests/tools/h.py plus every .py in this folder into /tmp/v2e inside
 # the backend container (which already has Playwright + a browser) and runs them
@@ -13,6 +14,14 @@
 #      JN_E2E_LIVE=1 unlocks the cases that scrape / spend / call out
 #      JN_BACKEND overrides the container name · DOCKER overrides the docker path
 set -uo pipefail
+
+# The cases of automatic application never use the running app: they start their own temporary
+# stack on this computer (apply_stack.py). They need docker, node_modules in frontend/ and a
+# Python with backend/requirements.txt, pytest and Chromium: set $JN_PYTHON.
+case "${1:-}" in
+  apply|apply-*)
+    exec "${JN_PYTHON:-python3}" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/case_apply.py" "$1" ;;
+esac
 
 DOCKER="${DOCKER:-/c/Program Files/Docker/Docker/resources/bin/docker.exe}"
 [ -x "$DOCKER" ] || DOCKER="$(command -v docker || true)"

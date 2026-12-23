@@ -51,6 +51,47 @@ E2E: 13 cases · 11 passed · 0 failed · 2 skipped · 118s
 | `flows-live-run` | **JN_E2E_LIVE only** — a real test scrape and a real search run, tracked through `/monitor/active` by scope key | creates + deletes its own row |
 | `flows-sweep` | asserts no `ZZE` row survived the run, anywhere | read-only |
 
+## Automatic application: `run.sh apply`
+
+These cases **never use the running app**. `apply_stack.py` starts a temporary stack on this
+computer and removes it at the end:
+
+- a new PostgreSQL 16 container `jn-apply-test-e2e-<pid>` with a random password;
+- the backend with the built dashboard, on a free port of 127.0.0.1;
+- one `submitter` process with the real lock, the real Chromium and the real fill and submit actions;
+- local Employer Forms, and a local AI Provider with fixed replies.
+
+```bash
+JN_PYTHON=/path/to/venv/bin/python bash tests/e2e/run.sh apply
+```
+
+`JN_PYTHON` must have `backend/requirements.txt`, `pytest` and Chromium for Playwright. Docker and
+`frontend/node_modules` are also necessary. Set `JN_E2E_OUT=<folder>` to get screenshots.
+
+| case | criteria |
+|---|---|
+| `apply-pin` | AC-33, AC-34: a program with the API key cannot set or change the PIN |
+| `apply-send` | AC-01, AC-03, AC-33, AC-34: prepare, answer, approve; the form gets the approved bytes |
+| `apply-record` | AC-20: the record stays the same after a change of the Master CV |
+| `apply-stop` | AC-15: the stop needs no PIN, the queue stays, the resume shows it first |
+| `apply-handoff` | AC-10: a CAPTCHA gives a Handoff, and the Job Seeker finishes it |
+| `apply-delete-copies` | AC-31: documents and answers go away, the result stays |
+| `apply-list-time` | spec §6: p95 of the list with 500 Applications is 1 s at most |
+| `apply-other-account` | AC-22, AC-33: another account gets empty lists and 404 |
+| `apply-no-external-request` | no request leaves the computer |
+
+The cases share one stack and run in this order: run all of them, not a single one.
+
+**Rules of this stack**
+
+- Do not read `.env`. `apply_process.isolate()` turns `load_dotenv` off, because it also finds the
+  `.env` of a parent folder.
+- Do not use the dev server of `vite`: it sends `/api` to `localhost:8000`, the running app.
+- Do not remove the network guard. It refuses each host other than 127.0.0.1, and the last case
+  proves that it works.
+- The local form is a confirmed recruitment system in the test processes only. The production list
+  stays empty.
+
 ## Safety rules this suite follows
 
 - **Every row it creates is prefixed `ZZE` and deleted again in the same case.**
