@@ -28,6 +28,19 @@ TAILOR_GROUNDING = (
 )
 
 
+# An Application goes to an employer, so it permits no new bullet and no new fact (AC-02).
+APPLICATION_GROUNDING = (
+    "Grounding rules for an application (they override any other instruction):\n"
+    "- The Master CV and the confirmed facts are the only sources about the candidate.\n"
+    "- For each fact, copy one full sentence of a source. Do not join sentences or add a part. "
+    "A translation into the language of the vacancy is the only permitted change.\n"
+    "- Keep each bullet in the experience entry that has it in the Master CV.\n"
+    "- Add no new bullet, skill, number, tool or claim. Do not write suggested_bullets.\n"
+    "- Write only sentences with facts. Do not repeat the header lines of the CV.\n"
+    "- If the job asks for something that the sources do not show, leave it out."
+)
+
+
 def tailor_grounding(notes: bool) -> str:
     """TAILOR_GROUNDING for one run. With tailor notes (routes_resumes._with_notes), a fact the
     candidate wrote in them counts as much as one the resume states."""
