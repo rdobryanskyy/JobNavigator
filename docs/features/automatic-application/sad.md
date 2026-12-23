@@ -263,25 +263,21 @@ sequenceDiagram
 
 ## 7. Deployment view
 
-<!-- 🎯 Why: the TOPOLOGY that DevOps must know without the deploy charts — how many replicas,
-     where the background worker runs, AT WHAT NUMBERS we scale.
-     📋 Write: 2–3 sentences about topology + monitoring + concrete threshold numbers.
-     📌 e.g. «500 authors → partition by quarter» (not «we'll think about scale later»).
-     🎯 N/A is permitted for XS/S that uses an existing deployment unit again with no change.
-     Deployment-diagram scaffold → templates/deployment.md. -->
+Система працює на комп'ютері Job Seeker у Docker Compose. Додається один сервіс `submitter`: той самий образ, що й `backend`, але з командою `python -m backend.apply.worker`. Він має одну репліку й не відкриває портів. Chromium запускається тільки на час читання форми або Submission.
 
-<Topology in 2–3 sentences. Where it runs, replicas, scaling thresholds.>
+- `submitter` отримує тільки `DATABASE_URL`. Він не отримує `.env` з ключами AI Provider, Telegram чи Gmail.
+- Процес працює не від `root`. Для цього Chromium в образі треба встановити у спільний каталог, бо зараз він лежить у каталозі `root`.
+- Схему бази оновлює тільки `backend` під час запуску. `submitter` чекає, доки з'являться нові таблиці.
+- Зміна правил у `backend/apply/` потребує перезапуску обох сервісів.
 
 **Monitoring:**
-- <Metrics — e.g. `<metric_name>`>
-- <Alerts — e.g. «worker lag > 10 min → page on-call»>
-- <Tracing — e.g. spans on the request boundary>
+- `submitter` записує в базу час останньої активності. Dashboard показує попередження, якщо запису немає понад 60 с.
+- Щоденна звірка перевіряє, що кожна Submission має повний запис (spec §6). Результат видно в Stats → Run history.
+- Нейтральне сповіщення в Telegram: зупинка Unattended Mode, непідтверджений результат, новий Handoff, відправлена Application.
 
 **Scaling thresholds:**
-- <e.g. comfortable in one table up to N rows/year>
-- <e.g. partition by quarter above N rows/year>
-
-<!-- For XS/S with no deployment change: <!-- N/A: reuses existing deployment unit, no infra change --> -->
+- Одна репліка `submitter` достатня: ≤ 1 Submission одночасно і пауза ≥ 2 хв між ними. Блокування рядка в базі захищає від випадкової другої репліки.
+- Список Application розрахований на 500 записів (spec §6). PDF не завантажуються разом зі списком.
 
 ## 8. Crosscutting concepts
 
