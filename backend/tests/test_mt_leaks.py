@@ -91,6 +91,7 @@ PARAM_MODELS = {
     "fact_id": "fact",
     "snapshot_id": "snapshot",
     "document": "document",         # not an id: "cv" or "cover-letter"
+    "submission_id": "submission",
 }
 PLURAL_PARAMS = {"job_ids": "job", "resume_ids": "resume", "company_ids": "company",
                  "search_ids": "search", "app_ids": "application",
@@ -161,7 +162,7 @@ def _ids():
         "search", "company", "job", "job_new", "application", "interview", "resume", "tailored",
         "cover_letter", "tracer_link", "click", "tracer_link_cl", "click_cl", "activity", "llm", "job_run", "scrape_log",
         "location", "blocklist_entry", "verified_answer", "package", "question", "fact",
-        "snapshot")}
+        "snapshot", "submission")}
 
 
 def _seed(db, account_id, ids, text, token, persona_id):
@@ -277,8 +278,8 @@ def _seed(db, account_id, ids, text, token, persona_id):
             job_text=text))
         db.flush()
         db.add_all([
-            m.Submission(package_id=package_id, snapshot_id=snapshot_id, mode="approval",
-                         confirmation_text=text),
+            m.Submission(id=ids["submission"], package_id=package_id, snapshot_id=snapshot_id,
+                         mode="approval", confirmation_text=text),
             m.RoleConfirmation(package_id=package_id, previous_application_id=ids["application"]),
         ])
         db.commit()

@@ -28,12 +28,12 @@ def without_private_reasons(items: list, request, db) -> list:
             for item, hide in zip(items, private)]
 
 
-def _current_snapshot(db, package_id) -> dict | None:
-    """The newest copy, without its PDF files."""
+def _newest_snapshot(db, *criteria) -> dict | None:
+    """The newest copy that agrees with `criteria`, without its PDF files."""
     copy = PackageSnapshot
     row = (db.query(copy.id, copy.version, copy.sha256,
                     copy.cover_letter_pdf.isnot(None).label("has_letter"), copy.created_at)
-           .filter(copy.package_id == package_id).order_by(copy.version.desc()).first())
+           .filter(*criteria).order_by(copy.version.desc()).first())
     if row is None:
         return None
     return {"id": str(row.id), "version": row.version, "sha256": row.sha256,
@@ -51,6 +51,11 @@ def _submission(row, package) -> dict:
         **{name: _iso(getattr(row, name)) for name in times}}
 
 
+def _questions(answers) -> list:
+    """`Question` of openapi.yaml, without the other keys of the stored answer."""
+    return [{name: item.get(name) for name in Question.__annotations__} for item in answers]
+
+
 def detail(db, package) -> dict:
     submissions = (db.query(Submission).filter(Submission.package_id == package.id)
                    .order_by(Submission.created_at.desc(), Submission.id).all())
@@ -60,8 +65,7 @@ def detail(db, package) -> dict:
         **{name: str(value) if (value := getattr(package, name)) else None for name in ids},
         "reason_detail": package.reason_detail, "form_url": package.form_url,
         "form_source": package.form_source, "form_read_status": package.form_read_status,
-        "questions": [{name: item.get(name) for name in Question.__annotations__}
-                      for item in package.answers],
+        "questions": _questions(package.answers),
         "consents": package.consents, "facts": package.facts, "open_items": package.open_items,
-        "current_snapshot": _current_snapshot(db, package.id),
+        "current_snapshot": _newest_snapshot(db, PackageSnapshot.package_id == package.id),
         "submissions": [_submission(row, package) for row in submissions]}

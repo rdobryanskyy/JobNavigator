@@ -259,6 +259,7 @@ POST /api/apply/applications/{package_id}/withdraw
 POST /api/apply/applications/{package_id}/manual-submission
 DELETE /api/apply/applications/{package_id}/copies
 GET /api/apply/snapshots/{snapshot_id}/documents/{document}
+GET /api/apply/submissions/{submission_id}
 GET /api/stats/score-distribution
 """
 ROUTES.update({tuple(line.split()): (NONE, []) for line in _NO_CONTENT.split("\n") if line})
