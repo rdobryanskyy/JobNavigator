@@ -281,21 +281,22 @@ sequenceDiagram
 
 ## 8. Crosscutting concepts
 
-<!-- 🎯 Why: CROSS-CUTTING PATTERNS across many modules: logging, errors, authorization, ID
-     strategy, events, caching. ⭐ The second-densest section. A pattern in one module is NOT
-     here. A project-wide convention goes in the convention file.
-     📋 Write: a table — concept / convention / where defined. One row for each concept.
-     📌 e.g. «sortable time-based IDs generated in the app layer» as a default from the convention file. -->
-
 | Concept | Convention | Where defined |
 |---|---|---|
-| Logging | <e.g. structured, fields `module=<name>`> | <convention file §X or here> |
-| Authentication | <e.g. token-based via middleware> | <convention file §X> |
-| Error handling | <e.g. domain sentinel → ports error mapping → JSON> | <convention file §X> |
-| ID strategy | <e.g. sortable time-based ID in the app layer> | <convention file §X> |
-| Internationalisation | <e.g. N/A, single language> | — |
-| Observability | <e.g. tracing on the request boundary> | — |
-| Events | <module-specific patterns, if any> | <here> |
+| Logging | `getLogger("jobnavigator.apply")`; у журналі є тільки ідентифікатори та стани, без відповідей, компанії й тексту документів | Репозиторій + тут |
+| Authentication | Наявні пароль інсталяції та акаунт. Рішення людини й перегляд копій або Verified Answer потребують PIN (15 хв); запити MCP та API-ключа отримують відмову. «Зупинити все» PIN не потребує | ADR-0006 |
+| Authorization | `AccountScoped` для кожної нової таблиці; для чужого рядка 404 (AC-22). Worker працює в `use_account(...)` власника Submission | `backend/accounts/` |
+| Error handling | `HTTPException` у routes, `ValueError` у логіці; причина Handoff — код зі списку та текст для Job Seeker | Репозиторій + тут |
+| ID strategy | UUID4 | `backend/models/db.py` |
+| Schema changes | Ідемпотентний SQL у `run_migrations` | `backend/seed.py` |
+| Time | `TIMESTAMPTZ` в UTC; день для денного ліміту — `Europe/Berlin` (AC-13) | Тут |
+| Rate limiting | ≤ 1 Submission одночасно на всю інсталяцію; пауза ≥ 2 хв; зупинка й ліміти — окремо для кожного акаунту | spec §6, тут |
+| Text comparison | Одна функція нормалізації для вакансії, питань і згод: без верстки, пробілів, регістру, дати публікації та номера вакансії (AC-05) | `backend/apply/domain/` |
+| Company matching | Без правової форми, країни та регістру; збіг блокує, подібність ≥ 80% потребує підтвердження (AC-17). Та сама функція для AC-23 | `backend/apply/domain/` |
+| Untrusted text | Prompt fence для тексту вакансії та форми. Модель повертає тільки текст і посилання на джерела; вона не викликає дій | `backend/analyzer/prompt_fence.py` |
+| Tracking | PDF для Application не містять tracer links. Telemetry не отримує подій цієї функції | Тут |
+| Internationalisation | Питання й формулювання німецькою та англійською; мова документів — мова вакансії | AC-09, AC-32 |
+| Observability | `log_llm_call()` для підготовки; `JobRun` для фонових запусків | Репозиторій |
 
 ## 9. Architecture decisions
 
