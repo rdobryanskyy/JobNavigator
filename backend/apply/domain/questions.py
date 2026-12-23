@@ -32,6 +32,12 @@ _WORK_PERMIT = re.compile(
     r"|\bwork (?:permit|authori[sz]ation)\b|arbeits(?:erlaubnis|genehmigung|berechtigung)"
     rf"|\b(?:duerfen sie|sie duerfen|berechtigt) {_GAP}arbeiten\b")
 _SPONSORSHIP = re.compile(r"sponsor")
+# Wide on purpose: a false alarm only asks the Job Seeker again.
+_PERMIT_TOPIC = re.compile(
+    r"\bvisas?\b|\bvisum|sponsor|\bwork permit|\b(?:residence|residency) (?:permit|title|status)"
+    r"|authori[sz]ed to|work authori[sz]ation|\b(?:right|eligible|entitled|legally|legal right)\b"
+    r"|arbeits(?:erlaubnis|genehmigung|berechtigung)|aufenthalt|arbeitsmarktzugang|blaue karte"
+    r"|\bblue card\b|\bgreen card\b")
 _FUTURE = re.compile(r"\b(?:future|later|zukunft|zukuenftig\w*|kuenftig\w*|spaeter)\b")
 _NOW = re.compile(r"\b(?:now|currently|today|jetzt|derzeit|aktuell|heute)\b")
 _WILL = re.compile(r"\b(?:will|would|werden|wuerden)\b")
@@ -96,6 +102,13 @@ def _permit_kinds(text: str) -> list:
     if _SPONSORSHIP.search(text):
         kinds.append(_sponsorship_kind(text))
     return ["other"] if kinds and _NEGATION.search(text) else kinds
+
+
+def has_permit_topic(text: str) -> bool:
+    """True if the answer depends on the country, also when the kind is not clear."""
+    folded = _fold(text)
+    return bool(_PERMIT_TOPIC.search(folded)
+                or (len(text) <= _MAX_LENGTH and _permit_kinds(folded)))
 
 
 def _sponsorship_kind(text: str) -> str:
@@ -450,15 +463,28 @@ def question_country(text: str) -> str | None:
 _VALUE_SIGNS = re.compile(r"[<>≤≥=%€$£]|(?<=\d)\s?[-–.,]\s?(?=\d)")
 
 
+_YES_NO = {"yes": "yes", "ja": "yes", "no": "no", "nein": "no"}
+
+
+def yes_or_no(value: str) -> str | None:
+    """"yes" for exactly "Yes" or "Ja", "no" for exactly "No" or "Nein", or None (AC-09)."""
+    return _YES_NO.get(normalize_text(value))
+
+
 def _option_key(value: str) -> tuple:
     signs = _VALUE_SIGNS.findall(html.unescape(value))
     return normalize_text(value), tuple(sign.strip() for sign in signs)
 
 
 def match_option(value: str, options: list) -> str | None:
-    """The one option that is equal to `value` after normalization, or None."""
+    """The one option that is equal to `value` after normalization, or None.
+
+    "Yes" is also equal to "Ja" and "No" to "Nein", if no option has the same word.
+    """
     key = _option_key(value)
     if not key[0]:
         return None
     equal = [option for option in options if _option_key(option) == key]
+    if not equal and yes_or_no(value):
+        equal = [option for option in options if yes_or_no(option) == yes_or_no(value)]
     return equal[0] if len(equal) == 1 else None

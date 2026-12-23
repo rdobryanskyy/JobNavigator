@@ -342,7 +342,8 @@ NO_MATCHES = [
     ("no", ["Yes, with no restrictions", "Not yet"]),
     ("no", ["None", "Notice period"]),
     ("ja", ["Ja, ab sofort", "Nein"]),
-    ("yes", ["Ja", "Nein"]),
+    ("yes", ["Ja, ab sofort", "Nein"]),
+    ("yes", ["Nein", "Vielleicht"]),
     ("Yes, from now on", ["Yes", "No"]),
     ("B2", ["B2+", "C1"]),
     ("< 3 years", ["> 3 years"]),
@@ -362,3 +363,31 @@ def test_match_option_does_not_change_the_options():
     options = ["Yes", "No"]
     questions.match_option("no", options)
     assert options == ["Yes", "No"]
+
+
+# ── Yes and no in two languages (AC-09) ──────────────────────────────────────
+
+@pytest.mark.parametrize("value,options,expected", [
+    ("yes", ["Ja", "Nein"], "Ja"),
+    ("Nein", ["Yes", "No"], "No"),
+    ("ja", ["Yes", "Ja"], "Ja"),
+    ("yes", ["Ja, mit Visum", "Nein"], None),
+    ("no", ["Ja", "Nein, noch nicht"], None),
+])
+def test_yes_and_no_are_equal_in_german_and_english(value, options, expected):
+    from backend.apply.domain.questions import match_option
+    assert match_option(value, options) == expected
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Do you need a visa?", True),
+    ("Brauchen Sie ein Visum?", True),
+    ("Will you require sponsorship?", True),
+    ("x " * 3000 + "work permit?", True),
+    ("What is your salary expectation?", False),
+    ("Why do you want to work for us?", False),
+    ("", False),
+])
+def test_a_permit_topic_is_found_without_a_clear_kind(text, expected):
+    from backend.apply.domain.questions import has_permit_topic
+    assert has_permit_topic(text) is expected
