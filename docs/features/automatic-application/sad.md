@@ -316,29 +316,32 @@ The ADR files are in `docs/features/automatic-application/adr/NNNN-*.md`.
 
 ## 10. Quality requirements
 
-<!-- 🎯 Why: the QUALITY TREE. Take a goal from §1 and divide it into concrete leaves: tests,
-     metrics, configs, drills. ⭐ Without §10, §1 is only a manifesto. With §10, each declaration maps
-     to an item that you can PROVE.
-     📋 Write: for each §1 goal — When / Then / How-verify. Copy numbers from spec §6 NFR VERBATIM (do not
-     round ≤250ms to ≤300ms — that is a critic F6 hit).
-     📌 e.g. «p95 ≤ 500 ms on a block update, verified by a 100 req/s load test». -->
+Автоматичні тести використовують локальну копію форми. Жоден тест не відправляє заявку справжньому роботодавцю.
 
-Expand each top-3 goal from §1 into a full scenario:
+**QG-1. Правдивість**
+- **When:** система готує або відправляє Application.
+- **Then:** 100% Sensitive Answer мають Verified Answer; факт без джерела блокує Approval і Unattended Mode.
+- **How verify:** перевірка кожного запису перед відправленням; набір тестів `facts.py` з вигаданими числами, компаніями та посадами; тест, у якому питання про дозвіл на роботу називає іншу країну або не називає жодної (AC-09).
 
-**QG-1. <quality attribute>**
-- **When:** <trigger condition>
-- **Then:** <expected behaviour with numbers from spec §6 NFR>
-- **How verify:** <test / chaos drill / load test / metric>
+**QG-2. Без повторів**
+- **When:** зв'язок обривається або `submitter` зупиняється після натискання «відправити».
+- **Then:** 0 повторів після непідтвердженого результату; Submission має стан `unconfirmed`.
+- **How verify:** автоматичний тест з обривом зв'язку; примусова зупинка контейнера у стані `clicking` і перезапуск; лічильник отриманих заявок у локальній формі дорівнює 1; звірка записів Submission.
 
-**QG-2. <quality attribute>**
-- **When:** <trigger>
-- **Then:** <expected>
-- **How verify:** <how>
+**QG-3. Контроль**
+- **When:** Job Seeker зупиняє всі відправлення, а в черзі є схвалені Application.
+- **Then:** нових Submission немає через ≤ 5 с; Submission, яка вже виконується, завершується і показує результат.
+- **How verify:** автоматичний тест із заповненою чергою.
 
-**QG-3. <quality attribute>**
-- **When:** <trigger>
-- **Then:** <expected>
-- **How verify:** <how>
+**Інші вимоги spec §6:**
+
+| Aspect | Target | How verify |
+|---|---|---|
+| Latency p95 — підготовка Application | ≤ 5 хв з локальним AI Provider | Час від запиту до появи Application на перевірці; 20 підготовок на комп'ютері Job Seeker |
+| Latency p95 — від Approval до результату Submission | ≤ 5 хв, коли черга порожня | Час у записі Submission |
+| Latency p95 — список Application на перевірку | ≤ 1 с для 500 записів | Час відповіді dashboard на базі з 500 записами |
+| Повнота запису | 100% Submission, копії яких Job Seeker не видалив (AC-31), мають копії документів, відповіді, згоди та результат | Щоденна звірка записів |
+| Темп відправлення | ≤ 1 Submission одночасно; пауза ≥ 2 хв між ними | Час у записах Submission; тест із двома worker |
 
 ## 11. Risks and technical debt
 
