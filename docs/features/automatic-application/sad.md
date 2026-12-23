@@ -300,17 +300,19 @@ sequenceDiagram
 
 ## 9. Architecture decisions
 
-<!-- 🎯 Why: the REVERSE INDEX of the adr/ folder. `ls adr/` gives the files. §9 gives the
-     semantics — why they exist, which SAD section they attach to, and their status.
-     📋 Write: a 4-column table, one row for each ADR. Mixed status is correct.
-     📌 e.g. «0001 | Store content as a table of typed blocks | Accepted | §4». -->
-
 | # | Title | Status | Section |
 |---|---|---|---|
-| <NNNN> | <imperative — e.g. "Use a sliding-window counter for rate limiting"> | Accepted | §<N> |
-| <NNNN> | <imperative — e.g. "Co-locate the worker in the API process"> | Accepted | §<N> |
+| [0001](./adr/0001-run-submissions-in-separate-worker-container.md) | Run submissions in a separate worker container | Accepted | §4 |
+| [0002](./adr/0002-use-postgresql-table-as-submission-queue.md) | Use a PostgreSQL table as the submission queue | Accepted | §4 |
+| [0003](./adr/0003-freeze-approved-content-as-hashed-snapshot-in-database.md) | Freeze approved content as a hashed snapshot in the database | Accepted | §4 |
+| [0004](./adr/0004-store-verified-answers-in-dedicated-tables.md) | Store Verified Answers in dedicated tables | Accepted | §4 |
+| [0005](./adr/0005-use-one-adapter-per-recruitment-system.md) | Use one adapter per recruitment system | Accepted | §4 |
+| [0006](./adr/0006-require-pin-unlock-for-human-only-commands.md) | Require a PIN unlock for human-only commands | Accepted | §4 |
+| [0007](./adr/0007-enforce-local-only-mode-in-shared-llm-client.md) | Enforce a local-only mode in the shared LLM client | Accepted | §4 |
+| [0008](./adr/0008-link-facts-to-sources-and-check-them-in-code.md) | Link facts to sources and check them in code | Accepted | §4 |
+| [0009](./adr/0009-keep-application-packages-in-new-tables.md) | Keep application packages in new tables | Accepted | §4 |
 
-The ADR files are in `docs/features/<slug>/adr/NNNN-<title>.md`.
+The ADR files are in `docs/features/automatic-application/adr/NNNN-*.md`.
 
 ## 10. Quality requirements
 
