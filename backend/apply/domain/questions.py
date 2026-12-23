@@ -111,6 +111,14 @@ def has_permit_topic(text: str) -> bool:
                 or (len(text) <= _MAX_LENGTH and _permit_kinds(folded)))
 
 
+def has_sensitive_topic(text: str) -> bool:
+    """True for a question about a Sensitive Answer, also when the kind is not clear (AC-07)."""
+    folded = _fold(text)
+    return (has_permit_topic(text)
+            or any(p.search(folded) for p in (_SALARY, _NOTICE_PERIOD, _START_DATE))
+            or bool(_LANGUAGE.search(folded) and _LEVEL.search(folded)))
+
+
 def _sponsorship_kind(text: str) -> str:
     """"Now or in the future" has no kind: an answer for one time only can be wrong."""
     if _FUTURE.search(text):

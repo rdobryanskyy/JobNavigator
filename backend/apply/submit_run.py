@@ -53,7 +53,7 @@ class Sender:
     """The queue of Submissions for one worker.
 
     `await read_vacancy(form_url)` gives the vacancy now: ("open", text), ("closed", None) or
-    ("unknown", None). No source of this text exists yet (T16 makes `job_text` from it). Without
+    ("unknown", None). The preparation makes `job_text` with the same function. Without
     it no Submission starts, and the queue stays as it is.
     """
 

@@ -13,7 +13,7 @@ from datetime import timedelta
 from sqlalchemy import select, text, update
 
 from backend.accounts.context import unscoped, use_account
-from backend.apply import submit_run
+from backend.apply import submit_run, vacancy
 from backend.apply.adapters import get_adapter as registry_adapter
 from backend.apply.adapters.base import AdapterError
 from backend.models import db as models
@@ -264,7 +264,8 @@ async def serve(worker: Worker) -> bool:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)   # its INFO lines have the links
-    stopped = asyncio.run(serve(Worker(AdvisoryLock(models.engine))))
+    worker = Worker(AdvisoryLock(models.engine), read_vacancy=vacancy.read_vacancy)
+    stopped = asyncio.run(serve(worker))
     sys.exit(0 if stopped else 1)   # 1: the lock is lost, the container starts again
 
 

@@ -324,10 +324,11 @@ def _save(db, job, base, data: dict, paragraphs: list, voice_id: str, language: 
     return resume.id, letter.id
 
 
-async def create_documents(db, job_id, questions=()) -> Documents:
+async def create_documents(db, job_id, questions=(), *, posting: str | None = None) -> Documents:
     """Make the documents and drafts for a vacancy. It commits and saves no ApplicationPackage.
 
     `questions`: open questions only, without sensitive questions (AC-07).
+    `posting`: the text of the vacancy now. Without it, the saved description.
     NoMasterCV, LocalAIUnavailable, NonRetryableLLMError, ModelReplyError: no row is saved.
     """
     base = sources.master_cv(db)
@@ -336,7 +337,7 @@ async def create_documents(db, job_id, questions=()) -> Documents:
     job = db.query(Job).filter(Job.id == job_id).first()
     if job is None:
         raise LookupError("The vacancy does not exist")
-    text = job.description or job.cached_page_text or ""
+    text = posting or job.description or job.cached_page_text or ""
     request = _Request(job.id, _language(text),
                        f"Company: {job.company}\nTitle: {job.title}\n\n{text}",
                        copy.deepcopy(base.json_data))

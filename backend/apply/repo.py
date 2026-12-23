@@ -118,8 +118,11 @@ def _package_of_job(db, job_id) -> ApplicationPackage | None:
     return db.query(ApplicationPackage).filter(ApplicationPackage.job_id == job_id).first()
 
 
-def create_package(db, *, job_id, company, title, origin="manual"):
-    """(package, created). A job has one package: a second call returns the first one."""
+def create_package(db, *, job_id, company, title, origin="manual", values=None):
+    """(package, created). A job has one package: a second call returns the first one.
+
+    `values`: more columns of the new package, for the same commit.
+    """
     _check_code(origin, _ORIGINS)
     _require(db, Job, job_id)
     existing = _package_of_job(db, job_id)
@@ -127,7 +130,7 @@ def create_package(db, *, job_id, company, title, origin="manual"):
         return existing, False
     package = ApplicationPackage(
         job_id=job_id, company=company, company_key=company_key(company) if company else None,
-        title=title, origin=origin, status="preparing")
+        title=title, origin=origin, status="preparing", **(values or {}))
     db.add(package)
     try:
         db.commit()
