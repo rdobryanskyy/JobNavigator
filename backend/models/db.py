@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column, String, Integer, Float, Boolean, Text, DateTime, Date,
-    ForeignKey, JSON, Index, UniqueConstraint, create_engine, text
+    ForeignKey, JSON, Index, LargeBinary, UniqueConstraint, create_engine, text
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import backref, column_property, declarative_base, declared_attr, deferred, relationship, sessionmaker
@@ -947,6 +947,149 @@ class CompanyConfirmation(AccountScoped, Base):
     blocklist_entry_id = Column(UUID(as_uuid=True), ForeignKey("blocklist_entries.id", ondelete="CASCADE"),
                                 nullable=False)
     company_key = Column(String, nullable=False)   # same normalization as BlocklistEntry.name_key
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+# ── Automatic Application: packages, copies, Submissions ─────────────────────
+_FORM_QUEUE_WHERE = "form_read_status IN ('requested', 'reading')"
+
+
+class ApplicationPackage(AccountScoped, Base):
+    """The Application before and after sending (ADR-0009). The record outlives the job."""
+
+    __tablename__ = "application_packages"
+    __table_args__ = (
+        UniqueConstraint("job_id", name="uq_application_packages_job"),   # one package for each job
+        Index("ix_application_packages_acct_status_updated", "account_id", "status",
+              text("updated_at DESC")),
+        Index("ix_application_packages_acct_company", "account_id", "company_key"),
+        Index("ix_application_packages_form_queue", "form_requested_at",
+              postgresql_where=text(_FORM_QUEUE_WHERE), sqlite_where=text(_FORM_QUEUE_WHERE)),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"),
+                        nullable=True, index=True)   # set only for a career page
+    resume_id = Column(UUID(as_uuid=True), ForeignKey("resumes.id", ondelete="SET NULL"),
+                       nullable=True, index=True)
+    cover_letter_id = Column(UUID(as_uuid=True), ForeignKey("cover_letters.id", ondelete="SET NULL"),
+                             nullable=True, index=True)
+    application_id = Column(UUID(as_uuid=True), ForeignKey("applications.id", ondelete="SET NULL"),
+                            nullable=True, index=True)   # tracker row
+    company = Column(String, nullable=True)       # NULL = the employer is unknown (AC-19)
+    company_key = Column(String, nullable=True)   # same normalization as BlocklistEntry.name_key
+    title = Column(String, nullable=False)
+    origin = Column(String(12), nullable=False)   # manual | unattended
+    status = Column(String(16), nullable=False, default="preparing")
+    reason_code = Column(String(40), nullable=True)
+    reason_detail = Column(Text, nullable=True)
+    form_url = Column(String, nullable=True)
+    form_source = Column(String(12), nullable=True)        # career_page | pasted | import
+    ats = Column(String(32), nullable=True)                # same values as Job.apply_ats
+    form_read_status = Column(String(12), nullable=True)   # requested | reading | done | failed
+    form_read_attempts = Column(Integer, nullable=False, default=0)
+    form_requested_at = Column(DateTime(timezone=True), nullable=True)
+    form_structure = Column(JSON, nullable=True)
+    answers = Column(JSON, nullable=False, default=list)
+    consents = Column(JSON, nullable=False, default=list)
+    facts = Column(JSON, nullable=False, default=list)
+    open_items = Column(JSON, nullable=False, default=list)
+    submitted_at = Column(DateTime(timezone=True), nullable=True)
+    submitted_via = Column(String(12), nullable=True)      # approval | unattended | manual
+    copies_purged_at = Column(DateTime(timezone=True), nullable=True)   # AC-31
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class PackageSnapshot(AccountScoped, Base):
+    """Frozen content that an Approval refers to (ADR-0003). Never updated; AC-31 deletes it."""
+
+    __tablename__ = "package_snapshots"
+    __table_args__ = (UniqueConstraint("package_id", "version",
+                                       name="uq_package_snapshots_package_version"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    package_id = Column(UUID(as_uuid=True), ForeignKey("application_packages.id", ondelete="CASCADE"),
+                        nullable=False)
+    version = Column(Integer, nullable=False)     # the highest version is the current copy
+    sha256 = Column(String(64), nullable=False)   # over all content columns
+    # deferred: list queries must not load the PDF files.
+    cv_pdf = deferred(Column(LargeBinary, nullable=False))
+    cover_letter_pdf = deferred(Column(LargeBinary, nullable=True))
+    answers = Column(JSON, nullable=False)        # each item keeps the id of its Verified Answer
+    consents = Column(JSON, nullable=False)
+    facts = Column(JSON, nullable=False)
+    job_text = Column(Text, nullable=False)       # normalized, compared before sending (AC-05)
+    form_text = Column(Text, nullable=True)       # normalized; NULL = no readable form
+    form_url = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+# A package has one live Submission: no second send after an unclear result.
+_LIVE_SUBMISSION_WHERE = "status IN ('queued', 'running', 'clicking', 'unconfirmed', 'confirmed')"
+_OPEN_SUBMISSION_WHERE = "status IN ('queued', 'running', 'clicking')"
+
+
+class Submission(AccountScoped, Base):
+    """Queue, state and record of a send in one table (ADR-0002)."""
+
+    __tablename__ = "submissions"
+    __table_args__ = (
+        Index("uq_submissions_package_live", "package_id", unique=True,
+              postgresql_where=text(_LIVE_SUBMISSION_WHERE),
+              sqlite_where=text(_LIVE_SUBMISSION_WHERE)),
+        Index("ix_submissions_open", "status", "created_at",
+              postgresql_where=text(_OPEN_SUBMISSION_WHERE),
+              sqlite_where=text(_OPEN_SUBMISSION_WHERE)),
+        Index("ix_submissions_acct_mode_started", "account_id", "mode", text("started_at DESC")),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    package_id = Column(UUID(as_uuid=True), ForeignKey("application_packages.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    snapshot_id = Column(UUID(as_uuid=True), ForeignKey("package_snapshots.id", ondelete="SET NULL"),
+                         nullable=True, index=True)        # NULL after AC-31
+    snapshot_sha256 = Column(String(64), nullable=True)    # the approved hash; NULL after AC-31
+    mode = Column(String(12), nullable=False)              # approval | unattended
+    approved_at = Column(DateTime(timezone=True), nullable=True)   # NULL in Unattended Mode
+    status = Column(String(12), nullable=False, default="queued")
+    attempt = Column(Integer, nullable=False, default=0)   # saved before the form opens (AC-30)
+    reason_code = Column(String(40), nullable=True)
+    reason_detail = Column(Text, nullable=True)
+    confirmation_text = Column(Text, nullable=True)        # what the employer showed (AC-03)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    started_at = Column(DateTime(timezone=True), nullable=True)    # first attempt (AC-13)
+    clicked_at = Column(DateTime(timezone=True), nullable=True)    # saved before the click
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)   # AC-21
+    marked_error_at = Column(DateTime(timezone=True), nullable=True)   # AC-16
+
+
+class RoleConfirmation(AccountScoped, Base):
+    """The Job Seeker's decision "this is a different role" (AC-23). The earlier application
+    is a package or an old tracker row: exactly one of the two, checked in code."""
+
+    __tablename__ = "role_confirmations"
+    __table_args__ = (
+        UniqueConstraint("package_id", "previous_package_id", name="uq_role_confirmations_package"),
+        UniqueConstraint("package_id", "previous_application_id",
+                         name="uq_role_confirmations_application"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    package_id = Column(UUID(as_uuid=True), ForeignKey("application_packages.id", ondelete="CASCADE"),
+                        nullable=False)
+    previous_package_id = Column(UUID(as_uuid=True),
+                                 ForeignKey("application_packages.id", ondelete="CASCADE"),
+                                 nullable=True, index=True)
+    previous_application_id = Column(UUID(as_uuid=True),
+                                     ForeignKey("applications.id", ondelete="CASCADE"),
+                                     nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 

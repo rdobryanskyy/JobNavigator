@@ -414,6 +414,8 @@ def _delete_plan():
     parents' account."""
     from backend.models import db as m
     return [
+        ("role_confirmations", m.RoleConfirmation), ("submissions", m.Submission),
+        ("package_snapshots", m.PackageSnapshot), ("application_packages", m.ApplicationPackage),
         ("answer_phrasings", m.AnswerPhrasing), ("verified_answers", m.VerifiedAnswer),
         ("company_confirmations", m.CompanyConfirmation), ("blocklist_entries", m.BlocklistEntry),
         ("apply_settings", m.ApplySettings),

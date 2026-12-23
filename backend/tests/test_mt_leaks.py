@@ -253,6 +253,24 @@ def _seed(db, account_id, ids, text, token, persona_id):
                              lang="en"),
             m.CompanyConfirmation(blocklist_entry_id=entry_id, company_key=f"co {text}"),
         ])
+        db.flush()
+        package_id, snapshot_id = uuid.uuid4(), uuid.uuid4()
+        db.add(m.ApplicationPackage(
+            id=package_id, job_id=ids["job"], company_id=ids["company"], resume_id=ids["tailored"],
+            cover_letter_id=ids["cover_letter"], application_id=ids["application"], company=co_name,
+            company_key=f"co {text}", title=f"Title {text}", origin="manual",
+            form_url=f"https://{token}.example/{text}", answers=[{"value": text}]))
+        db.flush()
+        db.add(m.PackageSnapshot(
+            id=snapshot_id, package_id=package_id, version=1, sha256="0" * 64,
+            cv_pdf=f"%PDF {text}".encode(), answers=[{"value": text}], consents=[], facts=[],
+            job_text=text))
+        db.flush()
+        db.add_all([
+            m.Submission(package_id=package_id, snapshot_id=snapshot_id, mode="approval",
+                         confirmation_text=text),
+            m.RoleConfirmation(package_id=package_id, previous_application_id=ids["application"]),
+        ])
         db.commit()
     db.expunge_all()
 
