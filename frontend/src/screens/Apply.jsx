@@ -1,5 +1,6 @@
 // Automatic application: the Applications that the system prepares (T31).
 import React, { useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { errorText, getApplication } from '../applyApi'
 import ApplyList, { reasonLabel, statusLabel } from '../components/apply/ApplyList'
 import { usePinUnlock } from '../components/apply/PinUnlock'
@@ -30,6 +31,7 @@ export default function Apply() {
     <div className="jn-v2" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       <HeaderRow variant="screen">
         <PageTitle>Auto Apply</PageTitle>
+        <Link to="/apply/settings" style={{ marginLeft: 'auto' }}>Apply settings</Link>
       </HeaderRow>
       {opened && <Opened {...opened} onClose={() => setOpened(null)} />}
       <div className="v2-scroll" style={{ flex: 1, overflowY: 'auto' }}>
