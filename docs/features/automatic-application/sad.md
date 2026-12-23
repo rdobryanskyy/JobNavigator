@@ -39,30 +39,30 @@ target_surfaces: []  # filled in §4 — subset of: backend-service | web-fronte
 
 ## 2. Constraints
 
-<!-- 🎯 Why: the §4 strategy works only when §2 records WHAT IS ALREADY FIXED — stack, versions,
-     deadline, regulatory. This is an input, not an output.
-     📋 Write: four blocks — Technical / Organisational / Conventions / Regulatory.
-     📌 Pin versions («<datastore> 18», not «<datastore>»). Write «Q3 deadline — hard», not «ideally».
-     Never N/A — each feature gets at least Conventions + Technical from the repo. -->
-
 **Technical.**
-- <Language + version>
-- <Framework(s) + version>
-- <Datastore(s) + version>
-- <Architecture convention — e.g. the layering style from the project convention file>
+- Python 3.12, FastAPI 0.136.3, SQLAlchemy 2.0.36, APScheduler 3.10.4, Playwright 1.49.1 (Chromium)
+- PostgreSQL 16; тести на SQLite `:memory:`
+- React 18.3, Vite 6, react-router-dom 7, axios; Vitest 4
+- Docker Compose: `db`, `backend`, `frontend`, `caddy`, `runner-manager`
+- Backend — один процес uvicorn з APScheduler усередині. Черги, яка переживає перезапуск, немає: після перезапуску фонові запуски отримують статус `failed`
+- `llm_client.call_llm` має автоматичний перехід на резервний провайдер, який може бути хмарним
 
 **Organisational.**
-- <Effort budget — e.g. 3 person-weeks>
-- <Deadline — e.g. 2026-Q3 hard>
-- <Team composition>
+- Один розробник (Job Seeker = Tech Lead)
+- Жорсткого дедлайну немає; порядок робіт визначає ризик
 
 **Conventions.**
-- <Link to the project's convention file>
-- <Naming, ID strategy, error-handling pattern>
+- Route → service → SQLAlchemy model; `backend/api/routes_<module>.py` + модуль логіки
+- `AccountScoped` ізолює дані акаунту; для чужого рядка відповідь 404 (`backend/accounts/owned.py`)
+- UUID4 primary keys; `TIMESTAMPTZ`
+- Зміни схеми — ідемпотентний SQL у `backend/seed.py`; Alembic не використовується
+- Prompt fence для тексту вакансії у викликах LLM (`backend/analyzer/prompt_fence.py`)
 
 **Regulatory / external.**
-- <e.g. data-retention / deletion behaviour per ADR-NNNN>
-- <e.g. applicable compliance controls, or N/A with a reason>
+- Tailored CV, Cover Letter, Open Answer та відповіді обробляє тільки локальний AI Provider (spec §6.1)
+- Персональні дані залишають машину тільки під час Submission до обраного роботодавця (spec §6.1)
+- Система не обходить CAPTCHA, вхід, захист від ботів і заборони `robots.txt`
+- `LEGAL_DISCLAIMER.md` §5 забороняє подачу без перевірки людиною. Його треба змінити перед випуском Unattended Mode (spec §8)
 
 ## 3. Context and scope
 
