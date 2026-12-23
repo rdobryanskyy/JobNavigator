@@ -185,31 +185,81 @@ C4Container
 
 ## 6. Runtime view
 
-<!-- 🎯 Why: the RUNTIME FLOW of 1–2 critical scenarios — who talks to whom, when, in what sequence.
-     Without §6, §5 is only static boxes.
-     📋 Write: a Mermaid sequenceDiagram. The participants are names from §5 (do not invent new names).
-     The messages are semantic («saves a draft»). Use NO HTTP verbs / paths / status codes. The `api` stage
-     adds endpoint-level sequences.
-     📌 e.g. «author → web: composes draft → web → content API: save». Seed the primary flow(s) here.
-     The `sequences` stage then covers each §5 AC (no cap). Never N/A for M+. XS/S keeps ≥1 happy-path flow. -->
+Тут є два головні потоки. Етап `sequences` додає решту: Unattended Mode, зупинку, Handoff, нове питання та видалення копій.
 
-**Critical flow 1: <flow name>**
+**Critical flow 1: Application від підготовки до підтвердження**
 
 ```mermaid
 sequenceDiagram
-    actor Actor
-    participant Web
-    participant Service
-    participant Store
-    Actor->>Web: <action>
-    Web->>Service: <call>
-    Service->>Store: <write>
-    Store-->>Service: ok
-    Service-->>Web: result
-    Web-->>Actor: confirmation
+    actor JS as Job Seeker
+    participant Web as Dashboard
+    participant Api as Backend
+    participant Db as PostgreSQL
+    participant Sub as Submitter
+    participant Form as Employer Form
+    participant Ai as Локальний AI Provider
+
+    JS->>Web: обирає вакансію
+    Web->>Api: просить підготувати Application
+    Api->>Db: створює пакет і запит на читання форми
+    Sub->>Db: бере запит
+    Sub->>Form: читає питання та згоди
+    Sub->>Db: зберігає структуру форми
+    Api->>Ai: просить CV, лист і чернетки Open Answer
+    Ai-->>Api: текст із посиланнями на джерела
+    Api->>Api: перевіряє джерело кожного факту
+    Api->>Db: зберігає незмінну копію з SHA-256
+    Web-->>JS: показує документи, відповіді, джерела та згоди
+    JS->>Web: вводить PIN і схвалює
+    Web->>Api: Approval для цього SHA-256
+    alt бракує відповіді, джерела або роботодавець у Blocklist
+        Api-->>Web: блокує Approval і називає причину
+    else Application повна
+        Api->>Db: ставить Submission у чергу
+        Sub->>Db: перевіряє зупинку та паузу, бере Submission
+        Sub->>Form: порівнює вакансію, питання та згоди з копією
+        alt щось змінилося або вакансія закрита
+            Sub->>Db: скасовує Approval і зберігає причину
+        else без змін
+            Sub->>Form: заповнює форму та додає файли з копії
+            Sub->>Db: зберігає стан clicking
+            Sub->>Form: натискає «відправити»
+            Form-->>Sub: підтвердження
+            Sub->>Db: зберігає confirmed і рядок трекера
+            Web-->>JS: показує час і підтвердження
+        end
+    end
 ```
 
-**Critical flow 2: <e.g. async event propagation>** — <if applicable, else N/A>.
+**Critical flow 2: збій під час Submission**
+
+```mermaid
+sequenceDiagram
+    actor JS as Job Seeker
+    participant Web as Dashboard
+    participant Api as Backend
+    participant Db as PostgreSQL
+    participant Sub as Submitter
+    participant Form as Employer Form
+
+    Sub->>Db: бере Submission
+    Sub->>Form: відкриває та заповнює форму
+    alt збій до натискання
+        Sub->>Form: повторює спробу один раз
+        Form--xSub: знову помилка
+        Sub->>Db: зберігає failed і Handoff
+    else збій після натискання
+        Sub->>Db: зберігає стан clicking
+        Sub->>Form: натискає «відправити»
+        Form--xSub: немає чіткої відповіді або worker перезапущено
+        Sub->>Db: знаходить clicking і зберігає unconfirmed
+        Note over Sub,Form: повторної спроби немає
+        Api-->>JS: нейтральне сповіщення в Telegram
+        JS->>Web: перевіряє пошту та вказує результат
+        Web->>Api: заявка надійшла або не надійшла
+        Api->>Db: зберігає confirmed або failed
+    end
+```
 
 ## 7. Deployment view
 
