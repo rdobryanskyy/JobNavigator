@@ -14,7 +14,7 @@ import pytest
 from backend.accounts import auth as A
 from backend.accounts.context import use_account
 from backend.models.db import Account, Job, Setting
-from backend.tests.r4_support import API_KEY, client  # noqa: F401 (fixture)
+from backend.tests.r4_support import API_KEY, client, dashboard_patch  # noqa: F401 (fixture)
 
 
 @pytest.fixture
@@ -414,9 +414,7 @@ def test_pin_change_invalidates_the_token(browser, test_db, owner):
 def test_owner_pin_reset_through_the_api_invalidates_the_members_token(browser, test_db, owner):
     m = _member(test_db, pin="4321")
     tm = _token(browser, m.id, "4321")
-    browser.headers["X-Test-Act-As"] = str(owner.id)
-    assert browser.patch(f"/api/accounts/{m.id}", json={"pin": "1111"}).status_code == 200
-    browser.headers.pop("X-Test-Act-As")
+    assert dashboard_patch(browser, owner.id, m.id, {"pin": "1111"}).status_code == 200
     assert _me_with(browser, tm).json() == {"detail": "invalid_account_token"}
 
 

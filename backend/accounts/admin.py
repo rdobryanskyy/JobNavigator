@@ -546,9 +546,29 @@ def _export_settings(db, account_id, owner_id) -> list:
     return out
 
 
-def build_export(db, account_id, owner_id) -> "tempfile.SpooledTemporaryFile":
+def _without_document_content(table: str, row: dict, resume_ids: set, letter_ids: set,
+                              job_ids: set) -> dict:
+    """The export row, without the content of a document of an application package."""
+    if ((table == "resumes" and str(row["id"]) in resume_ids)
+            or (table == "cover_letters" and str(row["id"]) in letter_ids)):
+        return {**row, "json_data": None}
+    if table == "jobs" and str(row["id"]) in job_ids:
+        from backend.api.apply_guard import without_tailored_report
+        return {**row, "scoring_report": without_tailored_report(row["scoring_report"],
+                                                                 row["best_cv"])}
+    if table == "tracer_links" and (str(row["resume_id"]) in resume_ids
+                                    or str(row["cover_letter_id"]) in letter_ids):
+        return {**row, "destination_url": None, "source_label": None}   # text of the document
+    return row
+
+
+def build_export(db, account_id, owner_id,
+                 hide_package_documents: bool = False) -> "tempfile.SpooledTemporaryFile":
     """A zip with one JSON file per table of the account's rows. Returned rewound; the
-    caller streams and closes it."""
+    caller streams and closes it. `hide_package_documents` leaves out the content of the
+    documents of application packages (AC-34)."""
+    from backend.api.apply_guard import (
+        package_cv_job_ids, package_letter_ids, package_resume_ids)
     from backend.models import db as m
     acc = None
     with unscoped():
@@ -569,12 +589,19 @@ def build_export(db, account_id, owner_id) -> "tempfile.SpooledTemporaryFile":
         account_row = _row(acc, skip=("pin_hash",))
         account_row["has_pin"] = bool(acc.pin_hash)
         zf.writestr("account.json", json.dumps(account_row, default=_jsonable, ensure_ascii=False, indent=1))
+        hidden_resumes, hidden_letters, hidden_jobs = set(), set(), set()
+        if hide_package_documents:
+            hidden_resumes = package_resume_ids(db, account_id=account_id)
+            hidden_letters = package_letter_ids(db, account_id=account_id)
+            hidden_jobs = package_cv_job_ids(db, account_id=account_id)
         for name, model in tables:
             q = _rows_of(db, model, account_id)
             if model is m.Job:
                 from sqlalchemy.orm import undefer
                 q = q.options(undefer(m.Job.cached_page_html), undefer(m.Job.cached_page_text))
-            counts[name] = _write_json_array(zf, f"{name}.json", (_row(o) for o in q.yield_per(200)))
+            rows = (_without_document_content(name, _row(o), hidden_resumes, hidden_letters, hidden_jobs)
+                    for o in q.yield_per(200))
+            counts[name] = _write_json_array(zf, f"{name}.json", rows)
         settings_rows = _export_settings(db, account_id, owner_id)
         counts["settings"] = _write_json_array(zf, "settings.json", settings_rows)
         policies = []

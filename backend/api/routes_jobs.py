@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc, asc, func, or_
 from backend.models.db import get_db, Job, find_company_by_name
 from backend.api._input import str_field, uuid_filter
+from backend.api.apply_guard import is_unlocked, package_cv_job_ids, without_tailored_report
 from backend.scraper._shared.dedup import make_external_id, make_content_hash, mark_ignored
 from backend.analyzer.salary_extractor import apply_salary_to_job
 from backend.analyzer.work_arrangement import apply_arrangement_to_job
@@ -100,6 +101,7 @@ def linkedin_import_progress():
 
 @router.get("")
 def list_jobs(
+    request: Request,
     status: Optional[str] = None,
     company: Optional[str] = None,
     min_score: Optional[int] = None,
@@ -245,9 +247,13 @@ def list_jobs(
     also_on = _also_on(db, job_ids)
     skipped = _skipped_roles(db, jobs)
     origins = _copy_origins(db, jobs)
+    # AC-34: without an unlock, the report about the CV of an application package is hidden
+    hidden = package_cv_job_ids(db, job_ids)
+    hidden = set() if hidden and is_unlocked(request, db) else hidden
     rows = [
         _job_to_dict(
             j,
+            hide_tailored=str(j.id) in hidden,
             tailored_resume_id=tailored_map.get(j.id),
             in_flight=in_flight_map.get(str(j.id), []),
             in_flight_detail=in_flight_detail_map.get(str(j.id), []),
@@ -1186,7 +1192,7 @@ def bulk_update_jobs(body: dict, db: Session = Depends(get_db)):
 
 
 @router.get("/{job_id}")
-def get_job(job_id: str, db: Session = Depends(get_db)):
+def get_job(job_id: str, request: Request, db: Session = Depends(get_db)):
     from backend.models.db import Resume
     job = db.query(Job).filter(Job.id == job_id).first()
     if not job:
@@ -1198,6 +1204,7 @@ def get_job(job_id: str, db: Session = Depends(get_db)):
     running = [r for r in _mon.visible_running() if r.target_job_id == job.id]
     return _job_to_dict(
         job,
+        hide_tailored=bool(package_cv_job_ids(db, [job.id])) and not is_unlocked(request, db),
         tailored_resume_id=tailored[0] if tailored else None,
         in_flight=[r.job_type for r in running],
         in_flight_detail=[{"job_type": r.job_type, "meta": r.meta} for r in running],
@@ -1286,7 +1293,8 @@ async def update_job(job_id: str, updates: dict, background_tasks: BackgroundTas
     tailored = db.query(Resume.id).filter(
         Resume.job_id == job.id, Resume.is_base == False  # noqa: E712
     ).order_by(Resume.updated_at.desc()).first()
-    result = _job_to_dict(job, tailored_resume_id=tailored[0] if tailored else None)
+    result = _job_to_dict(job, tailored_resume_id=tailored[0] if tailored else None,
+                          hide_tailored=bool(package_cv_job_ids(db, [job.id])))
     result["created_application_id"] = created_application_id
     result["created_company_id"] = created_company_id
     return result
@@ -1499,7 +1507,7 @@ def _job_to_dict(j: Job, tailored_resume_id=None, in_flight: list[str] | None = 
                  in_flight_detail: list[dict] | None = None, names: dict | None = None,
                  also_on: list | None = None, same_role_skipped: dict | None = None,
                  copy_of: dict | None = None,
-                 signal_categories_map: dict | None = None) -> dict:
+                 signal_categories_map: dict | None = None, hide_tailored: bool = False) -> dict:
     """`names` is {résumé id: name} for the account (score_keys.resume_names), loaded once by a
     list caller; a single job loads it itself."""
     from backend.analyzer.score_keys import display, resume_names
@@ -1508,7 +1516,8 @@ def _job_to_dict(j: Job, tailored_resume_id=None, in_flight: list[str] | None = 
         sess = object_session(j)
         names = resume_names(sess) if sess is not None else {}
     # Stored by résumé id, served by the résumé's current name (score_keys.py).
-    scores, report, best_cv = display(j.cv_scores or {}, j.scoring_report, j.best_cv,
+    stored = without_tailored_report(j.scoring_report, j.best_cv) if hide_tailored else j.scoring_report
+    scores, report, best_cv = display(j.cv_scores or {}, stored, j.best_cv,
                                       j.cv_score_names, names)
     numeric_scores = [v for v in scores.values() if isinstance(v, (int, float))]
     best_score = max(numeric_scores) if numeric_scores else 0

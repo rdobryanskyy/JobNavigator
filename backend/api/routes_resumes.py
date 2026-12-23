@@ -19,6 +19,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from backend.accounts.owned import get_owned, get_owned_or_404, get_persona, owned_id_or_404
 from backend.models.db import get_db, Resume, TracerLink, TracerClickEvent, Job, Application, SessionLocal, utcnow, Persona
 from backend.accounts.settings import get_setting
+from backend.api.apply_guard import guard_body_documents, guard_resume, guard_resume_delete
 from backend.api._input import str_field, uuid_filter
 from backend.analyzer.model_json import UNPARSEABLE_MESSAGE, ModelReplyError, parse_model_json
 from backend.job_monitor import launch_background, JobAlreadyRunningError
@@ -875,7 +876,7 @@ def _adopt_first_own_resume(db, resume) -> None:
         db.refresh(resume)
 
 
-@router.post("/copy")
+@router.post("/copy", dependencies=[Depends(guard_body_documents)])
 def copy_resume_for_job(body: dict, db: Session = Depends(get_db)):
     """Copy a base resume for a job — no LLM, just exact copy with tracer links."""
     import json as _json
@@ -914,7 +915,7 @@ def _resolve_chain_score_depth(db) -> str | None:
     return depth_map.get(raw_chain, "light")
 
 
-@router.post("/tailor", status_code=202)
+@router.post("/tailor", status_code=202, dependencies=[Depends(guard_body_documents)])
 async def tailor_resume(body: dict, db: Session = Depends(get_db)):
     """Tailor a base resume for a job in the background, returning a run_id to track via GET /api/monitor/in-flight; the response's `chain_score` reports the depth of any scoring run that will follow ('light'/'full'/'off'), since only job-linked tailors chain."""
     try:
@@ -1278,7 +1279,7 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
                 + (f" - {chain_depth} score chained" if chain_depth and job_id else ""))
 
 
-@router.get("/{resume_id}")
+@router.get("/{resume_id}", dependencies=[Depends(guard_resume)])
 def get_resume(resume_id: str, db: Session = Depends(get_db)):
     """Get a single resume with its full json_data."""
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
@@ -1287,7 +1288,7 @@ def get_resume(resume_id: str, db: Session = Depends(get_db)):
     return _resume_to_dict(resume, include_json_data=True)
 
 
-@router.patch("/{resume_id}")
+@router.patch("/{resume_id}", dependencies=[Depends(guard_resume)])
 def update_resume(resume_id: str, body: dict, db: Session = Depends(get_db)):
     """Update resume fields (partial); accepts any subset of name/is_base/parent_id/job_id/template/page_format/json_data."""
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
@@ -1325,7 +1326,7 @@ def update_resume(resume_id: str, body: dict, db: Session = Depends(get_db)):
     return _resume_to_dict(resume, include_json_data=True)
 
 
-@router.delete("/{resume_id}")
+@router.delete("/{resume_id}", dependencies=[Depends(guard_resume_delete)])
 def delete_resume(resume_id: str, db: Session = Depends(get_db)):
     """Delete a resume and cascade-delete its tailored children."""
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
@@ -1451,7 +1452,7 @@ def _footer_html_template(footer_text: str) -> str:
 
 # ── Preview & PDF ───────────────────────────────────────────────────────────
 
-@router.get("/{resume_id}/preview")
+@router.get("/{resume_id}/preview", dependencies=[Depends(guard_resume)])
 def preview_resume(resume_id: str, db: Session = Depends(get_db)):
     """Render resume as HTML for preview, using the same `_rewrite_urls_with_tracers` rewrite /pdf uses (reusing an existing link per owner+destination) so the preview and PDF always agree on contact URLs."""
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
@@ -1469,7 +1470,7 @@ _PREVIEW_CSP = ("sandbox; default-src 'none'; style-src 'unsafe-inline' https://
                 "font-src data: https://fonts.gstatic.com; img-src data:; frame-ancestors 'self'")
 
 
-@router.get("/{resume_id}/pdf")
+@router.get("/{resume_id}/pdf", dependencies=[Depends(guard_resume)])
 async def export_pdf(resume_id: str, template: Optional[str] = None, format: Optional[str] = None, db: Session = Depends(get_db)):
     """Render resume as PDF via Playwright; `template`/`format` query params override the stored values so a rapid template switch in the live editor doesn't race the debounced PATCH."""
     resume = get_owned_or_404(db, Resume, resume_id)
@@ -1767,7 +1768,7 @@ def _build_docx(json_data: dict, fmt: str, footer_text: str = "") -> bytes:
     return output.getvalue()
 
 
-@router.get("/{resume_id}/docx")
+@router.get("/{resume_id}/docx", dependencies=[Depends(guard_resume)])
 def export_docx(resume_id: str, template: Optional[str] = None, format: Optional[str] = None, db: Session = Depends(get_db)):
     """Export the résumé as an editable Word document. One layout for every template, so
     `template` is accepted only for parity with /pdf; `format` overrides the paper size."""
@@ -2080,7 +2081,7 @@ async def score_check(resume_id: str, request_body: dict = None, db: Session = D
 
 # ── Tracer Stats ───────────────────────────────────────────────────────────
 
-@router.get("/{resume_id}/tracer-stats")
+@router.get("/{resume_id}/tracer-stats", dependencies=[Depends(guard_resume)])
 def get_tracer_stats(resume_id: str, db: Session = Depends(get_db)):
     """Get click stats per tracer link for a resume."""
     from sqlalchemy import func

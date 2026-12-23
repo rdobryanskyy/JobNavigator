@@ -1,12 +1,13 @@
 """Application management endpoints."""
 import logging
 from typing import Annotated, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 from backend.models.db import get_db, Application, Job, Company, utcnow, SessionLocal
 from backend.accounts.settings import get_setting, default_resume_ids
+from backend.api.apply_guard import is_unlocked, package_resume_ids
 from backend.scraper._shared.bot_wall import is_bot_wall
 from backend.scraper._shared.link_kinds import job_link
 
@@ -840,7 +841,7 @@ def delete_interview(interview_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{app_id}/prep")
-def prep_bundle(app_id: str, db: Session = Depends(get_db)):
+def prep_bundle(app_id: str, request: Request, db: Session = Depends(get_db)):
     """Assemble the interview prep handover (role, résumé, posting, and the editable `prep_ask` closing question) as plain context for an external model; no LLM call happens here."""
     from backend.models.db import Resume
     app = db.query(Application).filter(Application.id == app_id).first()
@@ -905,7 +906,9 @@ def prep_bundle(app_id: str, db: Session = Depends(get_db)):
     if not src and cv_name:
         src = db.query(Resume).filter(Resume.name == cv_name).first()
     resume_text = ""
-    if src and src.json_data:
+    # AC-34: the text of a CV of an application package needs the PIN unlock.
+    hidden = bool(src) and bool(package_resume_ids(db, [src.id])) and not is_unlocked(request, db)
+    if src and src.json_data and not hidden:
         try:
             from backend.analyzer.cv_scorer import _flatten_resume
             resume_text = _flatten_resume(src.json_data)

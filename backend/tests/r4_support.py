@@ -59,6 +59,27 @@ def _act_as_hook(request):
         pass
 
 
+def dashboard_send(c, actor_id, method, path, body):
+    """A request as the dashboard of `actor_id` sends it: cookies only. A request with an API
+    credential cannot set or change a PIN (automatic-application AC-34)."""
+    import backend.models.db as db_mod
+    from backend.accounts import auth as A
+    s = db_mod.SessionLocal()
+    try:
+        value = A.make_cookie_value(s, A._find(A.load_accounts(s), actor_id))
+    finally:
+        s.close()
+    request = c.build_request(method, path, json=body)
+    for name in ("X-API-Key", ACT_AS, "X-Account-Token"):
+        request.headers.pop(name, None)
+    request.headers["Cookie"] = f"jn_session={API_KEY}; jn_account={value}"
+    return c.send(request)
+
+
+def dashboard_patch(c, actor_id, account_id, body):
+    return dashboard_send(c, actor_id, "PATCH", f"/api/accounts/{account_id}", body)
+
+
 @pytest.fixture
 def client(test_db, monkeypatch):
     """TestClient carrying a valid API key, with server exceptions surfaced as 500s.

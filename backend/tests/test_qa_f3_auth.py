@@ -18,7 +18,7 @@ import pytest
 from backend.accounts import auth as A
 from backend.accounts.context import use_account
 from backend.models.db import Account
-from backend.tests.r4_support import ACT_AS, API_KEY, client  # noqa: F401 (fixture)
+from backend.tests.r4_support import ACT_AS, API_KEY, client, dashboard_patch  # noqa: F401 (fixture)
 from backend.tests.test_mt_auth import _me, _member, _set_pin, _switch, browser, owner  # noqa: F401
 
 XFF = "X-Forwarded-For"
@@ -77,9 +77,8 @@ def _unlock_as(c, value, pin):
 
 
 def _owner_patch(c, owner_id, body):
-    """The owner, from another device (its API token)."""
-    return c.patch(f"/api/accounts/{owner_id}", json=body,
-                   headers={"X-API-Key": API_KEY, ACT_AS: str(owner_id)})
+    """The owner, from the dashboard on another device."""
+    return dashboard_patch(c, owner_id, owner_id, body)
 
 
 # ── R2-02: atomic attempt reservation ───────────────────────────────────────
@@ -309,7 +308,7 @@ def test_owner_reset_of_a_member_pin_clears_its_cooldown(client, test_db, owner,
     m = _member(test_db, pin="4321")
     for _ in range(5):
         client.post("/api/auth/verify-pin", json={"account_id": str(m.id), "pin": "0000"})
-    assert client.patch(f"/api/accounts/{m.id}", json={"pin": "5555"}).status_code == 200
+    assert dashboard_patch(client, owner.id, m.id, {"pin": "5555"}).status_code == 200
     assert client.post("/api/auth/verify-pin",
                        json={"account_id": str(m.id), "pin": "5555"}).status_code == 200
 

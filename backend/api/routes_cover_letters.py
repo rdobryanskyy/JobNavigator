@@ -14,6 +14,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from backend.accounts.owned import get_owned_or_404, get_persona, owned_id_or_404
 from backend.models.db import DEFAULT_COVER_LETTER_TEMPLATE, get_db, CoverLetter, Resume, Job, Persona, TracerLink, TracerClickEvent, SessionLocal
 from backend.accounts.settings import get_setting
+from backend.api.apply_guard import guard_body_documents, guard_cover_letter
 from backend.api._input import str_field, uuid_filter
 from backend.job_monitor import launch_background, JobAlreadyRunningError
 from backend.api.routes_resumes import _content_disposition, _header_name, _render_pdf, _rewrite_urls_with_tracers, _resolve_tailoring_jd  # shared with resumes
@@ -222,7 +223,7 @@ def create_cover_letter(body: dict, db: Session = Depends(get_db)):
     return _to_dict(cl, include_json_data=True, ctx=_build_ctx([cl], db).get(cl.id))
 
 
-@router.get("/{cl_id}")
+@router.get("/{cl_id}", dependencies=[Depends(guard_cover_letter)])
 def get_cover_letter(cl_id: str, db: Session = Depends(get_db)):
     cl = db.query(CoverLetter).filter(CoverLetter.id == cl_id).first()
     if not cl:
@@ -230,7 +231,7 @@ def get_cover_letter(cl_id: str, db: Session = Depends(get_db)):
     return _to_dict(cl, include_json_data=True, ctx=_build_ctx([cl], db).get(cl.id))
 
 
-@router.patch("/{cl_id}")
+@router.patch("/{cl_id}", dependencies=[Depends(guard_cover_letter)])
 def update_cover_letter(cl_id: str, body: dict, db: Session = Depends(get_db)):
     cl = db.query(CoverLetter).filter(CoverLetter.id == cl_id).first()
     if not cl:
@@ -255,7 +256,7 @@ def update_cover_letter(cl_id: str, body: dict, db: Session = Depends(get_db)):
     return _to_dict(cl, include_json_data=True, ctx=_build_ctx([cl], db).get(cl.id))
 
 
-@router.get("/{cl_id}/tracer-stats")
+@router.get("/{cl_id}/tracer-stats", dependencies=[Depends(guard_cover_letter)])
 def get_tracer_stats(cl_id: str, db: Session = Depends(get_db)):
     """Click stats per tracer link for a cover letter (mirrors the resume endpoint)."""
     from sqlalchemy import func
@@ -281,7 +282,7 @@ def get_tracer_stats(cl_id: str, db: Session = Depends(get_db)):
     return result
 
 
-@router.delete("/{cl_id}")
+@router.delete("/{cl_id}", dependencies=[Depends(guard_cover_letter)])
 def delete_cover_letter(cl_id: str, db: Session = Depends(get_db)):
     cl = db.query(CoverLetter).filter(CoverLetter.id == cl_id).first()
     if not cl:
@@ -304,7 +305,7 @@ def delete_cover_letter(cl_id: str, db: Session = Depends(get_db)):
 
 # ── PDF export ────────────────────────────────────────────────────────────────
 
-@router.get("/{cl_id}/pdf")
+@router.get("/{cl_id}/pdf", dependencies=[Depends(guard_cover_letter)])
 async def export_pdf(cl_id: str, db: Session = Depends(get_db)):
     cl = db.query(CoverLetter).filter(CoverLetter.id == cl_id).first()
     if not cl:
@@ -354,7 +355,7 @@ async def export_pdf(cl_id: str, db: Session = Depends(get_db)):
 
 # ── AI generation ─────────────────────────────────────────────────────────────
 
-@router.post("/generate", status_code=202)
+@router.post("/generate", status_code=202, dependencies=[Depends(guard_body_documents)])
 async def generate_cover_letter(body: dict, db: Session = Depends(get_db)):
     """Generate a cover letter for a (resume, job) pair in the background; returns 202 + run_id, and with cover_letter_id rewrites that existing letter in place instead of creating a new one."""
     try:

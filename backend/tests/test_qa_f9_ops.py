@@ -14,7 +14,7 @@ from sqlalchemy import inspect
 from backend.accounts import auth as acct_auth
 from backend.accounts.context import unscoped
 from backend.models.db import Account, Base
-from backend.tests.r4_support import client  # noqa: F401 (fixture)
+from backend.tests.r4_support import client, dashboard_patch  # noqa: F401 (fixture)
 from backend.tests.test_mt_telegram import accounts  # noqa: F401 (fixture)
 
 EXPECTED_INDEXES = {
@@ -128,7 +128,7 @@ def test_bulk_delete_path_invalidates(test_db, accounts):
 def test_pin_change_through_the_api_is_seen_at_once(client, test_db, accounts):
     a, b = accounts
     assert not {x["id"]: x["pin_hash"] for x in acct_auth.cached_accounts(test_db)}[b]
-    r = client.patch(f"/api/accounts/{b}", json={"pin": "4321"})
+    r = dashboard_patch(client, a, b, {"pin": "4321"})
     assert r.status_code == 200
     assert {x["id"]: bool(x["pin_hash"]) for x in acct_auth.cached_accounts(test_db)}[b]
 

@@ -22,12 +22,14 @@ import uuid as _uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 import backend.job_monitor as mon
 from backend.accounts.owned import get_owned_or_404
+from backend.api.apply_guard import (
+    guard_body_documents, is_unlocked, package_letter_ids, package_resume_ids)
 from backend.models.db import CoverLetter, Job, JobRun, Resume, SessionLocal, get_db
 
 logger = logging.getLogger("jobnavigator.generate_batch")
@@ -52,8 +54,8 @@ _live: dict[str, dict] = {}
 
 # ── Start ────────────────────────────────────────────────────────────────────
 
-@router.post("", status_code=202)
-async def start_batch(body: dict, db: Session = Depends(get_db)):
+@router.post("", status_code=202, dependencies=[Depends(guard_body_documents)])
+async def start_batch(body: dict, request: Request, db: Session = Depends(get_db)):
     """Start a batch: {"job_ids": [...], "base_resume_id": "...", "cover_letter": true,
     "only_missing": false}. `only_missing` keeps what a job has: a job with a tailored
     resume gets no tailor run, and a job that also has a cover letter is `skipped`."""
@@ -81,7 +83,9 @@ async def start_batch(body: dict, db: Session = Depends(get_db)):
             else:   # the letter is missing: write it from the resume that the job has
                 jobs[job_id].update(resume_id=has["resume_id"], letter_only=True)
     meta = {"base_resume_id": str(base_resume_id), "cover_letter": cover_letter,
-            "only_missing": only_missing, "jobs": jobs}
+            "only_missing": only_missing, "jobs": jobs,
+            # AC-34: without it, the run does not use a document of an application package.
+            "unlocked": is_unlocked(request, db)}
     try:
         batch_id = mon.launch_background(
             JOB_TYPE, _batch_impl, trigger="manual", scope_key=SCOPE, meta=meta,
@@ -189,10 +193,16 @@ async def _generate_for_job(job_id: str, meta: dict, set_state) -> None:
 
     def launch(db):
         # Rewrite the newest letter of the job, as Regenerate does; a job gets one letter.
-        newest = (db.query(CoverLetter.id).filter(CoverLetter.job_id == _uuid.UUID(job_id))
-                  .order_by(CoverLetter.updated_at.desc()).first())
+        letters = [str(row.id) for row in
+                   db.query(CoverLetter.id).filter(CoverLetter.job_id == _uuid.UUID(job_id))
+                   .order_by(CoverLetter.updated_at.desc())]
+        if not meta["unlocked"]:
+            if package_resume_ids(db, [resume_id]):
+                raise HTTPException(403, "The resume is part of an application. Unlock with your PIN.")
+            kept = package_letter_ids(db, letters)
+            letters = [letter for letter in letters if letter not in kept]
         return launch_cover_letter(db, {"resume_id": resume_id, "job_id": job_id,
-                                        "cover_letter_id": str(newest[0]) if newest else None})
+                                        "cover_letter_id": letters[0] if letters else None})
     letter = await _step(launch)
     letter_id = letter["created"].get("cover_letter_id")
     if letter["error"] or not letter_id:

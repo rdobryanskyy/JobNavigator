@@ -16,7 +16,8 @@ from backend.models.db import (
     Account, Application, Company, CoverLetter, Job, Persona, Resume, Search, SectionPolicy,
     Setting, TracerClickEvent, TracerLink,
 )
-from backend.tests.r4_support import _clear_running_state, _no_outbound, client  # noqa: F401 (fixtures)
+from backend.tests.r4_support import (  # noqa: F401 (fixtures)
+    API_KEY, _clear_running_state, _no_outbound, client, dashboard_patch, dashboard_send)
 
 OWNER_PIN = "4321"
 
@@ -154,7 +155,7 @@ def test_second_account_without_any_pin(client, test_db, owner):
 def test_second_account_with_pins(client, test_db, owner):
     owner.pin_hash = A.hash_pin(OWNER_PIN)
     test_db.commit()
-    r = client.post("/api/accounts", json={"name": "Partner", "pin": "2222"})
+    r = dashboard_send(client, owner.id, "POST", "/api/accounts", {"name": "Partner", "pin": "2222"})
     assert r.status_code == 201, r.text
     acc = r.json()["account"]
     assert acc["role"] == "member" and acc["has_pin"] is True and acc["name"] == "Partner"
@@ -185,7 +186,8 @@ def test_cap_of_five_accounts(client, test_db, owner_pin):
 def test_create_validation(client, test_db, owner, owner_pin):
     assert client.post("/api/accounts", json={"name": "  "}).status_code == 422
     assert client.post("/api/accounts", json={"name": "X", "color": "red"}).status_code == 422
-    assert client.post("/api/accounts", json={"name": "X", "pin": "12"}).status_code == 422
+    r = dashboard_send(client, owner.id, "POST", "/api/accounts", {"name": "X", "pin": "12"})
+    assert r.status_code == 422
     assert client.post("/api/accounts", json={"name": owner.name.upper()}).json()["detail"] == "name_taken"
     r = client.post("/api/accounts", json={"name": "X", "copy_from": {"account_id": str(owner.id),
                                                                      "items": ["jobs"]}})
@@ -442,6 +444,8 @@ def test_own_pin_change_needs_current_pin_and_reissues_the_cookie(client, test_d
     test_db.commit()
     browser = client
     browser.headers.pop("X-Test-Act-As", None)
+    browser.headers.pop("X-API-Key")          # the dashboard sends cookies only (AC-34)
+    browser.cookies.set("jn_session", API_KEY)
     r = browser.post("/api/auth/switch", json={"account_id": str(m.id), "pin": "1111"})
     assert r.status_code == 200
     old_cookie = browser.cookies.get("jn_account")
@@ -469,37 +473,36 @@ def test_own_pin_change_needs_current_pin_and_reissues_the_cookie(client, test_d
 
 def test_member_removes_its_own_pin(client, test_db, owner, owner_pin):
     m = _member(test_db, pin="1111")
-    c = _as(client, m.id)
-    assert c.patch(f"/api/accounts/{m.id}", json={"pin": None}).status_code == 401
-    r = c.patch(f"/api/accounts/{m.id}", json={"pin": None, "current_pin": "1111"})
+    assert dashboard_patch(client, m.id, m.id, {"pin": None}).status_code == 401
+    r = dashboard_patch(client, m.id, m.id, {"pin": None, "current_pin": "1111"})
     assert r.status_code == 200 and r.json()["account"]["has_pin"] is False
 
 
 def test_owner_resets_a_member_pin_without_it(client, test_db, owner, owner_pin):
     m = _member(test_db, pin="1111")
-    r = client.patch(f"/api/accounts/{m.id}", json={"pin": "5555"})
+    r = dashboard_patch(client, owner.id, m.id, {"pin": "5555"})
     assert r.status_code == 200, r.text
     assert r.json()["account"]["has_pin"] is True and "5555" not in r.text and "scrypt" not in r.text
     assert "jn_account" not in r.headers.get("set-cookie", "")       # not the caller's own PIN
     test_db.expire_all()
     assert A.verify_pin("5555", test_db.query(Account).filter(Account.id == m.id).one().pin_hash)
-    r = client.patch(f"/api/accounts/{m.id}", json={"pin": ""})
+    r = dashboard_patch(client, owner.id, m.id, {"pin": ""})
     assert r.status_code == 200 and r.json()["account"]["has_pin"] is False
 
 
 def test_owner_pin_rules(client, test_db, owner):
     # first PIN: no current PIN to give
-    r = client.patch(f"/api/accounts/{owner.id}", json={"pin": OWNER_PIN})
+    r = dashboard_patch(client, owner.id, owner.id, {"pin": OWNER_PIN})
     assert r.status_code == 200 and r.json()["account"]["has_pin"] is True
     assert "jn_account=" in r.headers.get("set-cookie", "")
     _member(test_db)
     # removing needs the current PIN ...
-    r = client.patch(f"/api/accounts/{owner.id}", json={"pin": None})
+    r = dashboard_patch(client, owner.id, owner.id, {"pin": None})
     assert r.status_code == 401 and r.json()["detail"] == "pin_required"
-    r = client.patch(f"/api/accounts/{owner.id}", json={"pin": "1357", "current_pin": OWNER_PIN})
+    r = dashboard_patch(client, owner.id, owner.id, {"pin": "1357", "current_pin": OWNER_PIN})
     assert r.status_code == 200
     # ... and is allowed with members present (QA F2 / D3: no owner_pin_required)
-    r = client.patch(f"/api/accounts/{owner.id}", json={"pin": None, "current_pin": "1357"})
+    r = dashboard_patch(client, owner.id, owner.id, {"pin": None, "current_pin": "1357"})
     assert r.status_code == 200 and r.json()["account"]["has_pin"] is False
     assert "owner_pin_required" not in r.text
 

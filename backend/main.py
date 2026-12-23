@@ -14,6 +14,7 @@ from backend.seed import run_seeds
 from backend.config import INITIAL_API_KEY, TELEGRAM_BOT_TOKEN
 from backend.job_monitor import launch_background, JobAlreadyRunningError, get_all_running, is_running, _get_running_by_job_type, cleanup_stale_runs, sanitize_run_error
 
+from backend.api.apply_guard import guard_body_documents
 from backend.api.routes_settings import router as settings_router
 from backend.api.routes_jobs import router as jobs_router
 from backend.api.routes_applications import router as applications_router
@@ -679,7 +680,8 @@ def _signed_path(db, account: dict, method: str, path: str) -> dict:
     return {"path": f"{path}?{acct_auth.LINK_PARAM}={token}", "expires_in": acct_auth.LINK_MAX_AGE}
 
 
-@app.post("/api/auth/download-link", tags=["auth"], summary="A five-minute link to one PDF")
+@app.post("/api/auth/download-link", tags=["auth"], summary="A five-minute link to one PDF",
+          dependencies=[Depends(guard_body_documents)])
 def auth_download_link(body: dict, request: Request):
     """Body {resume_id} or {cover_letter_id}: a document of the current account (else 404). Returns {path, expires_in}: the document's PDF path with a signed `?link=` token. A GET of that path needs no X-API-Key and no account; the link opens only that PDF, for 5 minutes, and a PIN change ends it (backend/accounts/auth.py, "Signed link")."""
     from backend.accounts.owned import get_owned_or_404

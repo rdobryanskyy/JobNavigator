@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from backend.accounts import admin
 from backend.accounts import auth as acct_auth
 from backend.accounts.context import current_account
+from backend.api.apply_guard import acting_account, is_unlocked, refuse_api_clients
 from backend.models.db import ACCOUNT_COLORS, Account, get_db
 
 logger = logging.getLogger(__name__)
@@ -158,6 +159,8 @@ def create_account(request: Request, response: Response, body: dict = Body(...),
     else:
         color = _clean_color(body.get("color"))
     pin = body.get("pin")
+    if pin not in (None, ""):
+        refuse_api_clients(request)   # AC-34: only the dashboard sets a PIN
     pin_hash = acct_auth.hash_pin(_clean_pin(pin)) if pin not in (None, "") else None
 
     source_id, items = None, []
@@ -207,6 +210,8 @@ def update_account(account_id: str, request: Request, response: Response,
                    body: dict = Body(...), db: Session = Depends(get_db)):
     """Body: any of `name`, `color`, `pin` (4 digits to set/change, null or "" to remove), `current_pin`. Owner: any account; member: itself (else 403). Changing one's own PIN needs `current_pin` when one is set (401 `pin_required` / `wrong_pin`, 429 `pin_cooldown`) and re-issues this browser's `jn_account` cookie; the owner may reset a member's PIN without it. Every PIN is optional, the owner's included (it can be removed with members present). Returns `{account, pin_changed}` — never a hash."""
     body = body or {}
+    if "pin" in body:
+        refuse_api_clients(request)   # AC-34: only the dashboard changes a PIN
     accounts = _accounts(db)
     caller = _caller(accounts)
     target = _target_or_404(accounts, account_id)
@@ -358,7 +363,7 @@ def issue_api_token(account_id: str, db: Session = Depends(get_db)):
 # ── GET /accounts/{id}/export ────────────────────────────────────────────────
 
 @router.get("/{account_id}/export")
-def export_account(account_id: str, db: Session = Depends(get_db)):
+def export_account(account_id: str, request: Request, db: Session = Depends(get_db)):
     """Owner: any account; member: itself (else 403). A zip streamed as an attachment: `manifest.json`, `account.json` (no PIN hash), one JSON array per table of the account's rows (persona, resumes, cover_letters, searches, companies, jobs incl. cached pages, job_locations, applications, interviews, tracer_links, tracer_click_events, activity_log, llm_call_log, job_runs, scrape_log), `settings.json` (own rows; the owner's are the install values; secrets redacted) and `section_policies.json`. Résumés and letters come as JSON only: their PDFs are rendered on demand and never stored."""
     accounts = _accounts(db)
     caller = _caller(accounts)
@@ -366,7 +371,11 @@ def export_account(account_id: str, db: Session = Depends(get_db)):
     if not (_is_owner(caller) or target["id"] == caller["id"]):
         raise HTTPException(status_code=403, detail="owner_only")
     owner = acct_auth._owner_of(accounts)
-    buf = admin.build_export(db, target["id"], owner["id"] if owner else None)
+    # AC-34: package documents have content only for the unlock of this same account.
+    acting = acting_account(db)[1]
+    opened = acting is not None and acting["id"] == target["id"] and is_unlocked(request, db)
+    buf = admin.build_export(db, target["id"], owner["id"] if owner else None,
+                             hide_package_documents=not opened)
     slug = re.sub(r"[^A-Za-z0-9]+", "-", target["name"]).strip("-")[:30] or "account"
 
     def _chunks():
