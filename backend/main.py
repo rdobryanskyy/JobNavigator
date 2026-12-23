@@ -1497,6 +1497,10 @@ SCHEDULE_NAMES = {
     "db_backup": "Back up database (pg_dump)",
     "job_cleanup": "Clean up stale skipped jobs",
     "auto_reject": "Auto-reject stale applications",
+    "apply_unattended": "Prepare and queue applications (Unattended Mode)",
+    "apply_preparations": "Continue the preparation of applications",
+    "apply_notifications": "Send application notifications (Telegram)",
+    "apply_reconcile": "Check the records of sent applications",
     "telemetry_daily": "Send telemetry (what Settings › Telemetry allows)",   # hidden from the list
 }
 

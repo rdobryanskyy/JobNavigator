@@ -11,7 +11,8 @@ from sqlalchemy import func, or_
 
 from backend.accounts.context import unscoped, use_account
 from backend.apply import (
-    adapters, approval, preparation, repo, repo_settings, sending, sources, submit_run, vacancy,
+    adapters, approval, notifications, preparation, repo, repo_settings, sending, sources,
+    submit_run, vacancy,
 )
 from backend.apply.domain.companies import match_company
 from backend.apply.domain.conditions import (
@@ -98,6 +99,8 @@ def enable_unattended(db, *, allowed_ats, min_score=DEFAULT_MIN_SCORE,
             db, allowed_ats=list(allowed_ats), min_score=min_score, daily_limit=daily_limit,
             unattended_enabled_at=enabled_at or now or models.utcnow(),
             unattended_off_reason=None)
+        if not enabled_at:
+            db.add(notifications.mode_row("on"))
         db.commit()
     except Exception:
         db.rollback()

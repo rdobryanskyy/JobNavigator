@@ -120,6 +120,25 @@ async def send_system_alert(text: str) -> bool:
     return await _send_message(chat_id, text)
 
 
+# events.md apply.notification_sent: no company, title, link, answer or reason
+APPLY_NOTICES = {
+    "unattended_stopped": "Unattended Mode stopped. Open JobNavigator to see why.",
+    "result_unconfirmed": "The result of an application is not confirmed. Check it in JobNavigator.",
+    "handoff_created": "An application waits for you. Open JobNavigator to complete it.",
+    "application_sent": "An application was sent. See the record in JobNavigator.",
+}
+
+
+async def send_apply_notice(kind: str) -> bool:
+    """One fixed text to the current account's own chat, without buttons."""
+    if not _is_enabled():
+        return False
+    chat_id, token = resolve_target()
+    if not chat_id:
+        return False
+    return await _send_message(chat_id, APPLY_NOTICES[kind], **_bot(token))
+
+
 # Telegram refuses a message whose text is longer than 4096 characters after entity parsing
 # ("Bad Request: message is too long"). The split measures the raw text in UTF-16 code
 # units (Telegram's unit; an emoji outside the BMP is 2). Tags and entities only make the raw

@@ -3,11 +3,14 @@
 Accounts (MT-7). Each job is one of:
 - per account: runs once per account under `acting_as(account)` via `for_each_account()`
   (its own JobRun, ActivityLog and LlmCallLog rows, its own dedup key; one account failing
-  does not stop the others): daily_digest, auto_reject, job_cleanup, email_check (Gmail
+  does not stop the others): daily_digest, auto_reject, job_cleanup, apply_notifications,
+  apply_reconcile, email_check (Gmail
   accounts: the owner plus members with a connected token, MT-19), and the saved-job
   scoring pass of scrape_all.
 - install-level, run once as the owner (`as_owner`): db_backup, h1b_refresh (reads every
   account's companies and jobs), the scrape-health system alert (owner's chat).
+  apply_unattended and apply_preparations are install-level too: one call of backend/apply
+  for all accounts.
 - shared fan-out (MT-8): the scraping part of scrape_all — one install-level run (owner's
   JobRun) that fetches each target once and ingests it per subscribing account.
 LinkedIn session refresh is install-level too but has no schedule (manual trigger only).
@@ -86,17 +89,17 @@ def configure_scheduler():
 OVERDUE_DELAY = timedelta(minutes=2)
 
 
-def _last_scheduled_scrape():
-    """Start of the last scheduled scrape that ran or is running (a failed one, e.g. cut off
-    by a shutdown, does not count), or None."""
+def _last_scheduled_scrape(job_type="scrape_all", statuses=("completed", "running")):
+    """Start of the last scheduled scrape (or other `job_type`) that ran or is running (a
+    failed one, e.g. cut off by a shutdown, does not count), or None."""
     from backend.accounts.context import unscoped
     from backend.models.db import JobRun
     db = SessionLocal()
     try:
         with unscoped():   # the scheduled scrape's JobRun is the owner's; this is install-level
             row = (db.query(JobRun.started_at)
-                   .filter(JobRun.job_type == "scrape_all", JobRun.trigger == "scheduler",
-                           JobRun.status.in_(("completed", "running")))
+                   .filter(JobRun.job_type == job_type, JobRun.trigger == "scheduler",
+                           JobRun.status.in_(statuses))
                    .order_by(JobRun.started_at.desc()).first())
     finally:
         db.close()
@@ -144,6 +147,25 @@ def next_telemetry_time(now=None):
         logger.error(f"Could not read the last telemetry send: {e}")
     due = last + timedelta(days=1) if last else now
     return max(due, now + TELEMETRY_DELAY)
+
+
+# Each unattended run asks the site of each waiting Application again
+APPLY_UNATTENDED_MINUTES = 30
+# The worker has read a form, and the documents must come soon: a preparation has 5 minutes
+APPLY_PREPARE_MINUTES = 1
+APPLY_NOTIFY_MINUTES = 5
+
+
+def next_reconcile_time(now=None):
+    """A day after the last reconcile, thus a PC that is off at night does not miss it."""
+    now = now or datetime.now(timezone.utc)
+    last = None
+    try:   # a `failed` run found errors: it also counts
+        last = _last_scheduled_scrape("apply_reconcile", ("completed", "running", "failed"))
+    except Exception as e:
+        logger.error(f"Could not read the last reconcile: {e}")
+    due = last + timedelta(days=1) if last else now
+    return max(due, now + OVERDUE_DELAY)
 
 
 @scheduled_job
@@ -204,6 +226,22 @@ def _register_jobs(scrape_interval, email_interval, backup_cron, digest_cron, h1
         replace_existing=True,
         next_run_time=next_telemetry_time(),
     )
+
+    # Automatic application. A preparation takes minutes: a job never overlaps itself.
+    soon = datetime.now(timezone.utc) + OVERDUE_DELAY   # continue after a restart
+    alone = {"replace_existing": True, "max_instances": 1, "coalesce": True}
+    scheduler.add_job(
+        run_apply_unattended, IntervalTrigger(minutes=APPLY_UNATTENDED_MINUTES),
+        id="apply_unattended", next_run_time=soon, **alone)
+    scheduler.add_job(
+        run_apply_preparations, IntervalTrigger(minutes=APPLY_PREPARE_MINUTES),
+        id="apply_preparations", next_run_time=soon, **alone)
+    scheduler.add_job(
+        run_apply_notifications, IntervalTrigger(minutes=APPLY_NOTIFY_MINUTES),
+        id="apply_notifications", next_run_time=soon, **alone)
+    scheduler.add_job(
+        run_apply_reconcile, IntervalTrigger(days=1),
+        id="apply_reconcile", next_run_time=next_reconcile_time(), **alone)
 
     # Cron-based jobs (empty = disabled)
     _add_cron_job(run_db_backup, "db_backup", backup_cron)                   # install-level
@@ -659,6 +697,61 @@ async def _batch_rescore_for_account():
     except JobAlreadyRunningError as e:
         logger.warning(f"Scheduler skipped batch_rescore: {e}")
         return {"processed": 0, "errors": 0}
+
+
+@scheduled_job
+@as_owner
+async def run_apply_unattended():
+    """One run for all accounts (its JobRun is the owner's): the paused preparations, then
+    Unattended Mode, which also finishes the preparations (backend/apply/unattended.py)."""
+    from backend.apply import preparation, unattended
+    from backend.job_monitor import tracked_run, JobAlreadyRunningError
+    try:
+        async with tracked_run("apply_unattended", "scheduler", all_accounts=True) as run:
+            await preparation.resume_paused()
+            await unattended.run_unattended()
+            run.summary = "Preparations and Unattended Mode checked"
+    except JobAlreadyRunningError as e:
+        logger.warning(f"Scheduler skipped: {e}")
+
+
+@scheduled_job
+@as_owner
+async def run_apply_preparations():
+    """One run for all accounts. No JobRun: it runs each minute and most runs do nothing.
+    A claim of the package stops double work with `run_apply_unattended`."""
+    from backend.apply import preparation
+    await preparation.continue_waiting()
+
+
+@scheduled_job
+async def run_apply_notifications():
+    """Per account. No JobRun: it runs every few minutes and most runs send nothing."""
+    from backend.apply.notifications import notify_account
+    await for_each_account("apply_notifications", notify_account)
+
+
+@scheduled_job
+async def run_apply_reconcile():
+    """Per account: each finished Submission has its correct copy (spec §6)."""
+    await for_each_account("apply_reconcile", _reconcile_for_account)
+
+
+async def _reconcile_for_account():
+    from backend.apply.reconcile import reconcile_account
+    from backend.job_monitor import tracked_run, JobAlreadyRunningError, mark_run_failed
+    try:
+        async with tracked_run("apply_reconcile", "scheduler") as run:
+            db = SessionLocal()
+            try:
+                checked, errors = reconcile_account(db)
+            finally:
+                db.close()
+            run.summary = f"{checked} records checked - {errors} with an error"
+            if errors:
+                mark_run_failed("A record of a Submission is not complete or not correct")
+    except JobAlreadyRunningError as e:
+        logger.warning(f"Scheduler skipped: {e}")
 
 
 async def check_scrape_health(since=None):
