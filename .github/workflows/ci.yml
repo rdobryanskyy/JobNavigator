@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 # Principle of least privilege: workflow only lints and builds local Docker
@@ -48,6 +48,43 @@ jobs:
           DATABASE_URL: "sqlite:///:memory:"
         run: |
           pytest backend/tests/ --tb=short
+
+  test-postgres:
+    # The queue, lock and race tests of automatic-application need a real PostgreSQL 16.
+    name: Run pytest (automatic application, PostgreSQL)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # A temporary database of this job only
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: jn_apply_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d jn_apply_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Install backend deps
+        run: pip install -r backend/requirements.txt
+      - name: Install Chromium
+        # The worker tests send invented forms to a local server
+        run: playwright install --with-deps chromium
+      - name: Run pytest
+        env:
+          DATABASE_URL: "sqlite:///:memory:"
+          TEST_PG_URL: "postgresql://postgres:postgres@127.0.0.1:5432/jn_apply_test"
+        run: |
+          pytest backend/tests/test_apply_*.py backend/tests/integration/test_apply_queue_pg.py --tb=short -rs
 
   test-frontend:
     # R30 I-07: the Vitest specs and the style lint ran only on a developer's machine.
