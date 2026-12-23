@@ -154,6 +154,7 @@ APPLY_UNATTENDED_MINUTES = 30
 # The worker has read a form, and the documents must come soon: a preparation has 5 minutes
 APPLY_PREPARE_MINUTES = 1
 APPLY_NOTIFY_MINUTES = 5
+APPLY_RECONCILE_MINUTES = 24 * 60
 
 
 def next_reconcile_time(now=None):
@@ -164,7 +165,7 @@ def next_reconcile_time(now=None):
         last = _last_scheduled_scrape("apply_reconcile", ("completed", "running", "failed"))
     except Exception as e:
         logger.error(f"Could not read the last reconcile: {e}")
-    due = last + timedelta(days=1) if last else now
+    due = last + timedelta(minutes=APPLY_RECONCILE_MINUTES) if last else now
     return max(due, now + OVERDUE_DELAY)
 
 
@@ -240,7 +241,7 @@ def _register_jobs(scrape_interval, email_interval, backup_cron, digest_cron, h1
         run_apply_notifications, IntervalTrigger(minutes=APPLY_NOTIFY_MINUTES),
         id="apply_notifications", next_run_time=soon, **alone)
     scheduler.add_job(
-        run_apply_reconcile, IntervalTrigger(days=1),
+        run_apply_reconcile, IntervalTrigger(minutes=APPLY_RECONCILE_MINUTES),
         id="apply_reconcile", next_run_time=next_reconcile_time(), **alone)
 
     # Cron-based jobs (empty = disabled)
