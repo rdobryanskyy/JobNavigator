@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Invented Job - Acme Test GmbH</title></head>
+<body>
+  <!-- Invented page for tests. It is not a copy of a real Personio page. -->
+  <div id="job-description"><p>Invented job text. Thank you for your application.</p>{{description}}</div>
+  <form id="application-form" method="post" action="{{action}}" enctype="multipart/form-data">
+    <input type="hidden" name="_token" value="invented-token">
+    <label for="first_name">First name</label>
+    <input type="text" id="first_name" name="first_name" required>
+    <label for="last_name">Last name</label>
+    <input type="text" id="last_name" name="last_name" required>
+    <label for="email">Email</label>
+    <input type="email" id="email" name="email" required>
+    <label for="location">Location</label>
+    <input type="text" id="location" name="location" maxlength="60">
+    <label for="cv">CV</label>
+    <input type="file" id="cv" name="cv" accept=".pdf" required>
+    <label for="cover_letter">Cover letter</label>
+    <input type="file" id="cover_letter" name="cover_letter" accept=".pdf">
+    <label for="custom_attribute_1001">Are you authorized to work in Germany?</label>
+    <select id="custom_attribute_1001" name="custom_attribute_1001" required>
+      <option value="">Please select</option>
+      <option value="1">Yes, permanently</option>
+      <option value="2">Yes</option>
+      <option value="0">No</option>
+    </select>
+    <fieldset>
+      <legend>Do you need visa sponsorship for Germany?</legend>
+      <label><input type="radio" name="custom_attribute_1004" value="1" required> Yes</label>
+      <label><input type="radio" name="custom_attribute_1004" value="0" required> No</label>
+    </fieldset>
+    <fieldset>
+      <legend>Which languages do you speak?</legend>
+      <label><input type="checkbox" name="custom_attribute_1002[]" value="11"> German</label>
+      <label><input type="checkbox" name="custom_attribute_1002[]" value="12"> English</label>
+    </fieldset>
+    <label for="custom_attribute_1003">Why do you want to work with us?</label>
+    <textarea id="custom_attribute_1003" name="custom_attribute_1003"></textarea>
+    <label><input type="checkbox" name="consents[privacy]" value="1" required>
+      I agree to the processing of my data for this application.</label>
+    <label><input type="checkbox" name="consents[talent_pool]" value="1" aria-required="false" checked>
+      I want to join the talent pool.</label>
+    {{extra}}
+    <button type="submit" id="submit_application">Send application</button>
+  </form>
+</body>
+</html>

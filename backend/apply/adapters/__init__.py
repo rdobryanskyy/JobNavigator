@@ -3,8 +3,9 @@ import httpx
 
 from backend.apply.adapters.base import CONFIRMED_SYSTEMS, Adapter
 from backend.apply.adapters.greenhouse import GreenhouseAdapter
+from backend.apply.adapters.personio import PersonioAdapter
 
-_ADAPTERS = {adapter.system: adapter for adapter in (GreenhouseAdapter,)}
+_ADAPTERS = {adapter.system: adapter for adapter in (GreenhouseAdapter, PersonioAdapter)}
 
 
 def get_adapter(ats: str, transport: httpx.AsyncBaseTransport | None = None,

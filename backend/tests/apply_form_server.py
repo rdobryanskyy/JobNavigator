@@ -1,7 +1,8 @@
 """Local form server for the adapter tests. It listens on 127.0.0.1 only.
 
-It gives an invented Greenhouse form and records each request, so a test can count the received
-applications and compare the received bytes. All pages are in fixtures/apply_forms/greenhouse/.
+It gives an invented form and records each request, so a test can count the received
+applications and compare the received bytes. All pages are in fixtures/apply_forms/<system>/.
+The default is the Greenhouse form.
 """
 import re
 import socketserver
@@ -13,12 +14,11 @@ from urllib.parse import urlsplit
 
 FIXTURES = Path(__file__).parent / "fixtures" / "apply_forms" / "greenhouse"
 FORM_PATH = "/acme-test/jobs/1234567"
-CONFIRMATION_PATH = f"{FORM_PATH}/confirmation"
 _ERROR = '<div class="helper-text--error" role="alert">Enter a valid value.</div>'
 
 
-def read_page(name: str) -> str:
-    return (FIXTURES / name).read_text(encoding="utf-8")
+def read_page(name: str, fixtures: Path = FIXTURES) -> str:
+    return (fixtures / name).read_text(encoding="utf-8")
 
 
 def parse_multipart(content_type: str, body: bytes) -> dict:
@@ -58,9 +58,12 @@ class FormServer:
     """
 
     def __init__(self, *, action="", extra="", description="", page=None, on_post="confirm",
-                 redirect_to="", delay=0.0):
+                 redirect_to="", delay=0.0, fixtures=FIXTURES, form_path=FORM_PATH,
+                 form_file="form.html", confirmation_file="confirmation.html"):
+        self.fixtures, self.form_path = fixtures, form_path
+        self.form_file, self.confirmation_file = form_file, confirmation_file
         self.on_post, self.redirect_to, self.delay = on_post, redirect_to, delay
-        self.action, self.extra, self.description = action or FORM_PATH, extra, description
+        self.action, self.extra, self.description = action or form_path, extra, description
         self.page = page
         self.requests = []  # (method, path with query, content type, body)
         self._httpd = _Server(("127.0.0.1", 0), self._handler())
@@ -70,8 +73,8 @@ class FormServer:
     def port(self) -> int:
         return self._httpd.server_address[1]
 
-    def url(self, path: str = FORM_PATH, host: str = "127.0.0.1") -> str:
-        return f"http://{host}:{self.port}{path}"
+    def url(self, path: str = "", host: str = "127.0.0.1") -> str:
+        return f"http://{host}:{self.port}{path or self.form_path}"
 
     @property
     def applications(self) -> list[dict]:
@@ -89,7 +92,7 @@ class FormServer:
         self._httpd.server_close()
 
     def _form(self, error: bool = False) -> str:
-        page = self.page or read_page("form.html")
+        page = self.page or read_page(self.form_file, self.fixtures)
         page = (page.replace("{{action}}", self.action).replace("{{extra}}", self.extra)
                 .replace("{{description}}", self.description))
         if error:
@@ -122,10 +125,10 @@ class FormServer:
             def do_GET(self):
                 self._record()
                 path = urlsplit(self.path).path
-                if path == FORM_PATH:
+                if path == site.form_path:
                     self._send(200, site._form())
-                elif path in (CONFIRMATION_PATH, "/collect"):
-                    self._send(200, read_page("confirmation.html"))
+                elif path in (f"{site.form_path}/confirmation", "/collect"):
+                    self._send(200, read_page(site.confirmation_file, site.fixtures))
                 else:
                     self._send(404)
 
@@ -133,9 +136,9 @@ class FormServer:
                 self._record(self.rfile.read(int(self.headers.get("content-length", 0))))
                 time.sleep(site.delay)
                 if urlsplit(self.path).path == "/collect":
-                    self._send(200, read_page("confirmation.html"))
+                    self._send(200, read_page(site.confirmation_file, site.fixtures))
                 elif site.on_post == "confirm":
-                    self._send(303, location=CONFIRMATION_PATH)
+                    self._send(303, location=f"{site.form_path}/confirmation")
                 elif site.on_post == "reject":
                     self._send(422, site._form(error=True))
                 elif site.on_post == "error_500":

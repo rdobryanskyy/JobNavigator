@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="de">
+<head><meta charset="utf-8"><title>Erfundene Stelle - Acme Test GmbH</title></head>
+<body>
+  <!-- Invented page for tests. It is not a copy of a real Personio page. -->
+  <div id="job-description"><p>Erfundener Text der Stelle. Vielen Dank für deine Bewerbung.</p>{{description}}</div>
+  <form id="application-form" method="post" action="{{action}}" enctype="multipart/form-data">
+    <input type="hidden" name="_token" value="invented-token">
+    <label for="first_name">Vorname</label>
+    <input type="text" id="first_name" name="first_name" required>
+    <label for="last_name">Nachname</label>
+    <input type="text" id="last_name" name="last_name" required>
+    <label for="email">E-Mail</label>
+    <input type="email" id="email" name="email" required>
+    <label for="location">Wohnort</label>
+    <input type="text" id="location" name="location" maxlength="60">
+    <label for="cv">Lebenslauf</label>
+    <input type="file" id="cv" name="cv" accept=".pdf" required>
+    <label for="cover_letter">Anschreiben</label>
+    <input type="file" id="cover_letter" name="cover_letter" accept=".pdf">
+    <label for="custom_attribute_1001">Hast du eine gültige Arbeitserlaubnis für Deutschland?</label>
+    <select id="custom_attribute_1001" name="custom_attribute_1001" required>
+      <option value="">Bitte wählen</option>
+      <option value="1">Ja, unbefristet</option>
+      <option value="2">Ja</option>
+      <option value="0">Nein</option>
+    </select>
+    <fieldset>
+      <legend>Benötigst du ein Visum-Sponsoring für Deutschland?</legend>
+      <label><input type="radio" name="custom_attribute_1004" value="1" required> Ja</label>
+      <label><input type="radio" name="custom_attribute_1004" value="0" required> Nein</label>
+    </fieldset>
+    <fieldset>
+      <legend>Welche Sprachen sprichst du?</legend>
+      <label><input type="checkbox" name="custom_attribute_1002[]" value="11"> Deutsch</label>
+      <label><input type="checkbox" name="custom_attribute_1002[]" value="12"> Englisch</label>
+    </fieldset>
+    <label for="custom_attribute_1003">Warum möchtest du bei uns arbeiten?</label>
+    <textarea id="custom_attribute_1003" name="custom_attribute_1003"></textarea>
+    <label><input type="checkbox" name="consents[privacy]" value="1" required>
+      Ich stimme der Verarbeitung meiner Daten für diese Bewerbung zu.</label>
+    <label><input type="checkbox" name="consents[talent_pool]" value="1" aria-required="false" checked>
+      Ich möchte in den Talentpool aufgenommen werden.</label>
+    {{extra}}
+    <button type="submit" id="submit_application">Bewerbung absenden</button>
+  </form>
+</body>
+</html>
