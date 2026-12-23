@@ -1,0 +1,52 @@
+{
+  "id": 1234567,
+  "title": "Invented Test Engineer",
+  "company_name": "Acme Test GmbH",
+  "location": {"name": "Berlin"},
+  "content": "&lt;p&gt;Invented job text for tests.&lt;/p&gt;",
+  "absolute_url": "https://boards.greenhouse.io/acme-test/jobs/1234567",
+  "location_questions": [
+    {"label": "Location", "required": true,
+     "fields": [{"name": "location", "type": "input_text", "values": []}]},
+    {"label": "Latitude", "required": true,
+     "fields": [{"name": "latitude", "type": "input_hidden", "values": []}]},
+    {"label": "Longitude", "required": true,
+     "fields": [{"name": "longitude", "type": "input_hidden", "values": []}]}
+  ],
+  "questions": [
+    {"label": "First Name", "required": true,
+     "fields": [{"name": "first_name", "type": "input_text", "values": []}]},
+    {"label": "Resume/CV", "required": true,
+     "fields": [{"name": "resume", "type": "input_file", "values": []},
+                {"name": "resume_text", "type": "textarea", "values": []}]},
+    {"label": "Do you need visa sponsorship for Germany?", "required": true,
+     "fields": [{"name": "question_1001", "type": "multi_value_single_select",
+                 "values": [{"value": 1, "label": "Yes"}, {"value": 0, "label": "No"}]}]},
+    {"label": "Which languages do you speak?", "required": false,
+     "fields": [{"name": "question_1002[]", "type": "multi_value_multi_select",
+                 "values": [{"value": 11, "label": "German"}, {"value": 12, "label": "English"}]}]},
+    {"label": "Why do you want to work with us?", "required": false,
+     "fields": [{"name": "question_1003", "type": "textarea", "values": []}]}
+  ],
+  "compliance": [
+    {"type": "eeoc", "description": "<p>Invented voluntary survey.</p>",
+     "questions": [
+       {"label": "Veteran Status", "required": false,
+        "fields": [{"name": "veteran_status", "type": "multi_value_single_select",
+                    "values": [{"value": "1", "label": "I don't wish to answer"}]}]}
+     ]}
+  ],
+  "demographic_questions": {
+    "header": "Invented diversity survey",
+    "description": "<p>Invented text.</p>",
+    "questions": [
+      {"id": 501, "label": "Favorite color", "required": false, "type": "multi_value_multi_select",
+       "answer_options": [{"id": 601, "label": "Red", "free_form": false},
+                          {"id": 602, "label": "Green", "free_form": false}]}
+    ]
+  },
+  "data_compliance": [
+    {"type": "gdpr", "requires_consent": false, "requires_processing_consent": true,
+     "requires_retention_consent": true, "retention_period": 365}
+  ]
+}
