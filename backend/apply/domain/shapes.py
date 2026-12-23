@@ -1,6 +1,10 @@
 """Shapes of the JSON elements in an application package. Names follow openapi.yaml."""
 from typing import TypedDict
 
+# The upload questions of the forms -> the column of the copy with the PDF.
+# Greenhouse names the CV `resume`, Personio names it `cv`.
+DOCUMENT_COLUMNS = {"resume": "cv_pdf", "cv": "cv_pdf", "cover_letter": "cover_letter_pdf"}
+
 
 class Question(TypedDict):
     question_id: str

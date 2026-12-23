@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, null, or_
 from sqlalchemy.exc import IntegrityError
 
 from backend.apply.domain.companies import company_key, match_company
@@ -76,7 +76,7 @@ class RoleMatch:
     package_id: uuid.UUID | None
     application_id: uuid.UUID | None
     title: str
-    submitted_at: datetime
+    submitted_at: datetime | None   # None: the application waits in the queue
 
 
 def _reject(db, error: Exception) -> Exception:
@@ -387,7 +387,7 @@ def create_tracker_row(db, package_id) -> Application | None:
 # ── The same role (AC-23) ────────────────────────────────────────────────────
 
 def _sent_packages(db, since: datetime, excluded_id):
-    """(package, time) of each sent or unconfirmed package since `since`."""
+    """(package, time) of each sent or unconfirmed package since `since`, and of the queue."""
     columns = (ApplicationPackage.id, ApplicationPackage.job_id, ApplicationPackage.application_id,
                ApplicationPackage.company, ApplicationPackage.title)
     sent = db.query(*columns, ApplicationPackage.submitted_at.label("sent_at")).filter(
@@ -397,7 +397,9 @@ def _sent_packages(db, since: datetime, excluded_id):
         .join(Submission, Submission.package_id == ApplicationPackage.id)
         .filter(ApplicationPackage.status == "unconfirmed", Submission.status == "unconfirmed",
                 Submission.finished_at >= since))
-    return [row for query in (sent, unconfirmed)
+    queued = db.query(*columns, null().label("sent_at")).filter(
+        ApplicationPackage.status == "approved")
+    return [row for query in (sent, unconfirmed, queued)
             for row in query.filter(ApplicationPackage.id != excluded_id).all()]
 
 
@@ -413,7 +415,8 @@ def find_same_role(db, package_id, *, now=None) -> list[RoleMatch]:
         return bool(match_company(package.company, company)) and similar_titles(package.title, title)
 
     packages = [p for p in _sent_packages(db, since, package.id) if same_role(p.company, p.title)]
-    matches = [RoleMatch(p.id, p.application_id, p.title, _utc(p.sent_at)) for p in packages]
+    matches = [RoleMatch(p.id, p.application_id, p.title, p.sent_at and _utc(p.sent_at))
+               for p in packages]
     listed_jobs = {p.job_id for p in packages}
     rows = (db.query(Application.id, Application.job_id, Application.applied_at,
                      Job.company, Job.title)
