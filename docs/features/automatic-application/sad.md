@@ -119,49 +119,68 @@ Each tactical decision in later sections must trace to one of these seeds. A tac
 
 ## 5. Building block view
 
-<!-- 🎯 Why: INTERNAL DECOMPOSITION — modules, containers, datastores. The static topology: who
-     can talk to whom. Without §5, §6 (the flows) has no vocabulary of participants.
-     📋 Write: 1 ¶ about the style (layered / hexagonal / clean / event-driven) + a folder tree + a
-     C4Container block.
-     📌 Draw ONE Container for each declared `target_surface` (frontmatter). A fullstack
-     [backend-service, web-frontend] = a backend-API container + a web/SPA container. A
-     [backend-service, mobile-app] = the API + the mobile app. The Container(web, …) line below is
-     only the container of one surface. Replace or add containers for the surfaces that §4 declared. → _shared/surfaces.md
-     📌 e.g. «web app, content API, media worker, datastore, object store, CDN». -->
-
-<One paragraph: layered / hexagonal / clean / event-driven, and why.>
+Стиль — наявний у репозиторії: route → service → SQLAlchemy model. Нова логіка живе в одному пакеті `backend/apply/`, бо її використовують два процеси: backend і worker. Правила (`domain/`) не мають доступу до бази, браузера чи моделі, тому їх можна перевірити швидкими тестами.
 
 **Internal decomposition:**
 
 ```
-<e.g. modules/<feature>/>
-├── domain/       <entities + sentinel errors>
-├── app/          <use cases / services>
-├── infra/        <repository + integration impl>
-├── ports/        <handlers, DTOs, error mapping>
-└── wiring        <self-wiring entry point>
+backend/apply/
+├── domain/          # чисті правила: стани, умови AC-13, порівняння тексту, компаній і питань
+├── repo.py          # пакети, копії, Submission, Verified Answer, Blocklist, Send Limits
+├── preparation.py   # Tailored CV, Cover Letter, Open Answer у режимі local-only (ADR-0007)
+├── facts.py         # перевірка джерел (ADR-0008)
+├── snapshots.py     # PDF, SHA-256, видалення копій (ADR-0003)
+├── unattended.py    # вибір вакансій, Trial Run, денний ліміт, автоматична зупинка
+├── sources.py       # Employer Form для вакансії та перевірка надійності даних
+├── worker.py        # цикл worker: читає форми, виконує Submission (ADR-0002)
+└── adapters/        # base.py (контракт) + один модуль на систему (ADR-0005)
+backend/api/
+├── routes_apply.py           # Application: підготовка, перевірка, Approval, Handoff, запис
+└── routes_apply_settings.py  # Unattended Mode, Send Limits, Blocklist, Verified Answer, зупинка
+frontend/src/screens/
+├── Apply.jsx          # черга перевірки, черга відправлення, «зупинити все», запис
+└── ApplySettings.jsx  # Unattended Mode, ліміти, Blocklist, Verified Answer
 ```
 
-**C4 Container (L2):** <!-- syntax → references/c4-mermaid-syntax.md. Real names, no <placeholder> stubs. ONE Container for each declared target_surface (frontmatter). The web container below is one example surface. -->
+**Адаптер** має чотири дії: прочитати форму, заповнити, відправити, розпізнати підтвердження. Перші системи: Greenhouse, потім Personio. Обидві чекають на перевірку умов використання (spec §8); до неї система дає тільки Handoff.
+
+**Employer Form supply.** `sources.py` визначає форму вакансії так:
+- вакансія з кар'єрної сторінки роботодавця, якого Job Seeker додав у Companies, уже має посилання на форму;
+- для вакансії з job board Job Seeker вставляє посилання на форму і назву роботодавця;
+- система не переходить за посиланнями job board, які забороняє `robots.txt`.
+
+Unattended Mode бере тільки вакансії з доданих кар'єрних сторінок. Вакансія, яка має невідомого роботодавця, текст меню сайту замість опису або походить із ручного чи MCP-імпорту, потребує Approval. Німецькі job boards треба додати до `BOARD_HOSTS`, інакше система вважає їх сайтами роботодавців.
+
+**Стани Application:** `preparing` → `needs_input` → `ready` → `approved` → `submitted`; окремо `handoff`, `closed`, `withdrawn`. **Стани Submission:** `queued` → `running` → `clicking` → `confirmed` / `unconfirmed` / `failed` / `handoff`.
+
+**C4 Container (L2):**
 
 ```mermaid
 C4Container
-    title <feature> — Containers
+    title automatic-application — Containers
 
-    Person(actor, "<Actor>")
+    Person(jobSeeker, "Job Seeker", "Перевіряє, схвалює та зупиняє")
 
-    Container_Boundary(app, "<Our system>") {
-        Container(web, "<Web/UI>", "<technology>", "<purpose>")
-        Container(api, "<API/handler>", "<technology>", "<purpose>")
-        ContainerDb(db, "<Datastore>", "<technology>", "<purpose>")
+    Container_Boundary(jobNav, "JobNavigator") {
+        Container(web, "Dashboard", "React 18 SPA", "Перевірка, Approval, налаштування, запис")
+        Container(api, "Backend", "FastAPI, APScheduler", "Підготовка, правила, рішення Job Seeker, сповіщення")
+        Container(submitter, "Submitter", "Python, Playwright Chromium", "Читає форми та виконує Submission")
+        ContainerDb(db, "PostgreSQL", "PostgreSQL 16", "Application, копії, черга, Verified Answer")
     }
 
-    System_Ext(ext, "<External>", "<purpose>")
+    System_Ext(employerForm, "Employer Form", "Форма в системі добору персоналу")
+    System_Ext(careerPages, "Кар'єрні сторінки", "Вакансії роботодавців")
+    System_Ext(localAi, "Локальний AI Provider", "LM Studio або Ollama")
+    System_Ext(telegram, "Telegram", "Нейтральні сповіщення")
 
-    Rel(actor, web, "<interaction>", "<protocol>")
-    Rel(web, api, "<calls>")
-    Rel(api, db, "<reads/writes>", "<driver>")
-    Rel(api, ext, "<emits>", "<protocol>")
+    Rel(jobSeeker, web, "Перевіряє, схвалює, зупиняє", "HTTP")
+    Rel(web, api, "Викликає API", "HTTP")
+    Rel(api, db, "Зберігає пакети, копії та чергу", "SQLAlchemy")
+    Rel(submitter, db, "Бере роботу, зберігає результат", "SQLAlchemy")
+    Rel(submitter, employerForm, "Читає питання, відправляє Application", "HTTPS")
+    Rel(api, careerPages, "Читає вакансії", "HTTPS")
+    Rel(api, localAi, "Просить текст документів", "HTTP")
+    Rel(api, telegram, "Сповіщає без персональних даних", "HTTPS")
 ```
 
 ## 6. Runtime view
