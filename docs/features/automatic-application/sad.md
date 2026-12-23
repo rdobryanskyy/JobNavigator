@@ -345,22 +345,25 @@ The ADR files are in `docs/features/automatic-application/adr/NNNN-*.md`.
 
 ## 11. Risks and technical debt
 
-<!-- 🎯 Why: ⭐ records ALL items that can break — not only the technical items. Without §11, the team
-     discusses risks at standups and then loses them. The debt is only in the memory of the person who accepted it.
-     📋 Write: a risk/debt table — severity — mitigation — owner. Put accepted debt in its own block.
-     📌 The first risk is frequently a product risk, not a technical risk. That is normal. -->
-
-<!-- Severity literals: Low / Medium / High for regular risks. "Open question" for rows that
-     a Save-as-OQ resolution creates during the Socratic walk (see references/socratic.md). -->
-
 | Risk / debt | Severity | Mitigation | Owner |
 |---|---|---|---|
-| <e.g. Worker lag may reach hours during a downstream outage> | Medium | <alert >10 min, on-call playbook, retry backoff> | <DevOps> |
-| <e.g. No event-schema versioning in v1> | Medium | <ADR-NNNN planned for v2, tolerate unknown fields> | <Backend> |
-| Open architectural decision: <decision-headline> | Open question | Resolve before <stage trigger or YYYY-MM-DD>; <inline rationale from the Save-as-OQ> | <owner> |
+| Мало Employer Form: на 2026-12-23 у базі 27 вакансій у Німеччині з відомою системою добору, усі від Anthropic та OpenAI, оцінка ≤ 68 | High | Job Seeker додає німецьких роботодавців у Companies; посилання на форму можна вставити вручну; перевірити кількість перед Trial Run | Job Seeker |
+| Ненадійні дані: 60 із 73 вакансій з оцінкою ≥ 80 мають job board замість роботодавця та меню сайту замість опису | High | Виправити через `/sdd:fix` до випуску Unattended Mode; `sources.py` не пропускає такі вакансії в Unattended Mode | Tech Lead |
+| Dashboard без пароля відкритий у локальній мережі (порт 80) | High | PIN для рішень і перегляду чутливих даних (ADR-0006); радимо також пароль інсталяції | Job Seeker |
+| Сайт блокує автоматизований браузер | Medium | Handoff без обходу; частку Handoff показує статистика; система з високою часткою не входить до Unattended Mode | Tech Lead |
+| Зміна сайту ламає адаптер | Medium | Невідома структура веде до Handoff; тести на збережених сторінках; три невдачі поспіль вимикають Unattended Mode (AC-16) | Tech Lead |
+| Мала локальна модель пише слабкий текст або пропускає джерело | Medium | Перевірка кодом (ADR-0008); порівняти моделі на 20 Application з Approval | Job Seeker |
+| Видалені копії лишаються в резервних копіях бази | Medium | Система зберігає максимум 5 резервних копій; екран видалення попереджає про це | Tech Lead |
+| Сторінка форми атакує Chromium у `submitter` | Medium | Окремий контейнер без ключів і не від `root`; оновлювати Playwright | Tech Lead |
+| Open architectural decision: умови використання Greenhouse і Personio | Open question | Resolve before `sdd:tasks`; до підтвердження система дає тільки Handoff (spec §8) | Job Seeker |
+| Open architectural decision: частка форм із CAPTCHA або входом | Open question | Resolve before `sdd:implement` другого адаптера; німецьких Employer Form для вимірювання ще немає, тому строк зі spec §8 не виконано; виміряти на 30 вакансіях доданих роботодавців | Job Seeker |
+| Open architectural decision: PIN та отримання Employer Form ще не мають acceptance criteria у spec | Open question | Resolve before `sdd:tasks`; додати AC у spec, щоб задачі й тести мали джерело | Tech Lead |
+| Open architectural decision: оновити `LEGAL_DISCLAIMER.md` §5 і специфікацію job-navigator | Open question | Resolve before `sdd:implement`; `LEGAL_DISCLAIMER.md` — перед випуском Unattended Mode (spec §8) | Job Seeker |
 
 **Accepted debt (acceptable in v1, plan to fix later):**
-- <e.g. the entity is immutable / unversioned — OK for v1, may need audit versioning in v2>
+- `submitter` і `backend` мають спільну роль бази. Окрема роль з меншими правами — після першого випуску.
+- Тільки два адаптери. Інші системи отримують Handoff.
+- Перевірка фактів порівнює слова й числа, а не зміст (ADR-0008).
 
 ## 12. Glossary
 
