@@ -137,7 +137,7 @@ def list_accounts(db: Session = Depends(get_db)):
 # ── POST /accounts ───────────────────────────────────────────────────────────
 
 @router.post("", status_code=201)
-def create_account(response: Response, body: dict = Body(...), db: Session = Depends(get_db)):
+def create_account(request: Request, response: Response, body: dict = Body(...), db: Session = Depends(get_db)):
     """Owner only. Body `{name, color?, pin?, copy_from?: {account_id, items: [persona, qa, resumes, companies, searches, settings, voices, excludes]}}`. The new account is always a member and starts with an empty Persona and the two built-in extension searches; copy-from deep-copies the chosen items (new ids; résumé ids inside companies' `selected_resume_ids` and `default_resume_id` point at the copies, ids not copied are dropped; no jobs, applications or letters). PINs are optional, the owner's too. 409 `account_limit` (5 accounts), 409 `name_taken`, 422 bad name/colour/PIN/items, 404 unknown copy source."""
     body = body or {}
     accounts = _accounts(db)
@@ -194,6 +194,8 @@ def create_account(response: Response, body: dict = Body(...), db: Session = Dep
     # its next request. Pin this browser to the owner it already is.
     owner_now = acct_auth._find(accounts, caller["id"])
     if owner_now is not None:
+        # The new cookie is locked, so the unlocks of the old value end with it.
+        acct_auth.revoke_cookie_unlock(db, request.cookies.get(acct_auth.COOKIE_NAME))
         acct_auth.set_account_cookie(response, db, owner_now)
     return {"account": view, "copied": copied}
 

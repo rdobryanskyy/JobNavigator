@@ -21,6 +21,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
+from backend.accounts.auth import MCP_HEADER
+
 PATH = "/api/mcp"
 # Every header the auth middleware reads: the two of an API client and the cookies of
 # a browser session. Whatever let the MCP request in must also let the tool's request
@@ -61,6 +63,8 @@ async def _request(ctx: Context, method: str, path: str, *, params=None, body=No
 
     sent = ctx.headers or {}
     headers = {name: sent[name] for name in _FORWARDED if sent.get(name)}
+    # A forwarded cookie can hold a PIN unlock: the marker shows that no person sent this.
+    headers[MCP_HEADER] = "1"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://jobnavigator") as client:
         resp = await client.request(method, path, params=params, json=body, headers=headers)

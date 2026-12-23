@@ -46,6 +46,11 @@ drop that browser's id (so a copied cookie value dies with it); any change to th
 PIN (set, change, remove) and a backend restart drop every id. A cookie with "u" but no
 live "n" (including cookies issued before F3) is simply locked.
 
+Apply unlock (automatic-application, ADR-0006): the PIN unlock for human-only commands, set
+by `POST /api/apply/unlock` with the account's own PIN. It is not the owner unlock: the
+cookie carries it as "h" (expiry) and "m" (unlock id on the same allowlist), and it ends on
+the same events. `backend.api.apply_guard` reads it from the cookie of each request.
+
 API token (`X-Account-Token`) = the same `<payload>.<sig>` shape signed with the same
 secret: payload = {"k": "api", "a": account id, "p": PIN fingerprint, "i": issued at,
 "e": expiry = i + 1 year}. "k" keeps the two apart: a cookie value is never accepted as
@@ -98,8 +103,11 @@ COOKIE_NAME = "jn_account"
 COOKIE_MAX_AGE = 60 * 60 * 24 * 30          # same lifetime as jn_session
 SECRET_KEY = "account_cookie_secret"
 OWNER_UNLOCK_SECONDS = 15 * 60
+APPLY_UNLOCK_SECONDS = 15 * 60
+NO_UNLOCK = (0, None)                        # (expiry, unlock id) of a locked browser
 
 TOKEN_HEADER = "X-Account-Token"
+MCP_HEADER = "X-JN-MCP"                      # set by mcp_server on each request of a tool
 TOKEN_MAX_AGE = 60 * 60 * 24 * 365           # API token: one year
 KIND_COOKIE = "cookie"
 KIND_API = "api"
@@ -325,24 +333,28 @@ def read_cookie(secret: bytes, value: Optional[str]) -> Optional[dict]:
 
 
 def make_cookie_value(db, account: dict, unlocked_until: float = 0,
-                      unlock_id: Optional[str] = None) -> str:
+                      unlock_id: Optional[str] = None, apply_unlock: tuple = NO_UNLOCK) -> str:
     """An owner unlock ("u") is only written together with its live allowlist id ("n",
-    from `grant_unlock`); without one the cookie is locked (QA F3 / R2-06)."""
+    from `grant_unlock`); without one the cookie is locked (QA F3 / R2-06). `apply_unlock`
+    is the (expiry, unlock id) of the apply unlock."""
     until = int(unlocked_until or 0) if unlock_id else 0
     payload = {"k": KIND_COOKIE, "a": str(account["id"]), "p": pin_fingerprint(account["pin_hash"]),
                "e": int(_now() + COOKIE_MAX_AGE), "u": until}
     if until:
         payload["n"] = unlock_id
+    apply_until, apply_id = apply_unlock
+    if apply_id:
+        payload.update(h=int(apply_until), m=apply_id)
     return sign_cookie(cookie_secret(db), payload)
 
 
 def set_account_cookie(response, db, account: dict, unlocked_until: float = 0,
-                       unlock_id: Optional[str] = None) -> None:
+                       unlock_id: Optional[str] = None, apply_unlock: tuple = NO_UNLOCK) -> None:
     """Issue `jn_account` for `account` (also for MT-11 when a PIN change re-signs the
     caller's own cookie). Same flags and lifetime as jn_session."""
     response.set_cookie(
         key=COOKIE_NAME,
-        value=make_cookie_value(db, account, unlocked_until, unlock_id),
+        value=make_cookie_value(db, account, unlocked_until, unlock_id, apply_unlock),
         httponly=True,
         samesite="strict",
         max_age=COOKIE_MAX_AGE,
@@ -354,7 +366,7 @@ def clear_account_cookie(response) -> None:
     response.delete_cookie(key=COOKIE_NAME, samesite="strict", httponly=True)
 
 
-# ── Owner unlock allowlist (QA F3 / R2-06) ───────────────────────────────────
+# ── Unlock allowlist: owner unlock (QA F3 / R2-06) and apply unlock ──────────
 
 _unlocks: dict = {}          # unlock id -> expiry (epoch s)
 _unlocks_lock = threading.Lock()
@@ -391,13 +403,13 @@ def revoke_unlock(unlock_id) -> None:
 
 
 def revoke_all_unlocks() -> None:
-    """Every owner unlock ends (the owner's PIN changed)."""
+    """Every unlock ends (the owner's PIN changed)."""
     with _unlocks_lock:
         _unlocks.clear()
 
 
 def revoke_cookie_unlock(db, value: Optional[str]) -> None:
-    """Drop the unlock id carried by this (well-signed) cookie value, if any: Lock,
+    """Drop the unlock ids carried by this (well-signed) cookie value, if any: Lock,
     switching away, logout. A copy of the value then stops unlocking too."""
     if not value:
         return
@@ -407,6 +419,7 @@ def revoke_cookie_unlock(db, value: Optional[str]) -> None:
         return
     if payload:
         revoke_unlock(payload.get("n"))
+        revoke_unlock(payload.get("m"))
 
 
 def account_from_cookie(db, accounts: list, value: Optional[str]):
@@ -421,6 +434,15 @@ def account_from_cookie(db, accounts: list, value: Optional[str]):
     if acc is None or payload.get("p", "") != pin_fingerprint(acc["pin_hash"]):
         return None, None
     return acc, payload
+
+
+def cookie_apply_unlock(db, accounts: list, value: Optional[str], account_id) -> tuple:
+    """The live apply unlock (expiry, unlock id) that this cookie value holds for
+    `account_id`, else NO_UNLOCK."""
+    acc, payload = account_from_cookie(db, accounts, value)
+    if acc is None or acc["id"] != account_id or not unlock_live(payload.get("m")):
+        return NO_UNLOCK
+    return payload["h"], payload["m"]
 
 
 # ── API token (X-Account-Token) ──────────────────────────────────────────────

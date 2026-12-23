@@ -32,6 +32,10 @@ from backend.api.routes_gmail import router as gmail_router
 from backend.api.routes_generate_batch import router as generate_batch_router
 from backend.api.routes_feedback import router as feedback_router
 from backend.api.routes_translator import router as translator_router
+from backend.api.routes_apply_unlock import router as apply_unlock_router
+from backend.api.routes_apply import router as apply_router
+from backend.api.routes_apply_sending import router as apply_sending_router
+from backend.api.routes_apply_settings import router as apply_settings_router
 from backend.scraper._shared.link_kinds import job_link
 
 logging.basicConfig(level=logging.INFO)
@@ -632,8 +636,12 @@ def auth_verify_owner_pin(body: dict, request: Request, response: _Response):
         # QA F3 / R2-06: the unlock lives in the server allowlist; a previous one of this
         # browser is replaced.
         acct_auth.revoke_unlock(getattr(request.state, "owner_unlock_id", None))
+        # The apply unlock of this browser stays, so that Lock can still revoke it.
+        apply_unlock = acct_auth.cookie_apply_unlock(
+            db, accounts, request.cookies.get(acct_auth.COOKIE_NAME), acc["id"])
         acct_auth.set_account_cookie(response, db, acc, unlocked_until=until,
-                                     unlock_id=acct_auth.grant_unlock(until))
+                                     unlock_id=acct_auth.grant_unlock(until),
+                                     apply_unlock=apply_unlock)
         return {"ok": True, "unlocked_until": _epoch_iso(until)}
     finally:
         db.close()
@@ -641,11 +649,11 @@ def auth_verify_owner_pin(body: dict, request: Request, response: _Response):
 
 @app.post("/api/auth/owner-lock", tags=["auth"], summary="End the owner unlock in this browser")
 def auth_owner_lock(request: Request, response: _Response):
-    """MT-14 "Lock": re-issues this browser's `jn_account` cookie for the same account with no owner unlock, and drops the unlock from the server allowlist so a copied cookie value stops unlocking too (QA F3 / R2-06). Returns {ok, locked}. A browser with no account cookie (one account, or the API path) has nothing to lock: {ok, locked: false}."""
+    """MT-14 "Lock": re-issues this browser's `jn_account` cookie for the same account with no owner or apply unlock, and drops both from the server allowlist so a copied cookie value stops unlocking too (QA F3 / R2-06). Returns {ok, locked}. A browser with no account cookie (one account, or the API path) has nothing to lock: {ok, locked: false}."""
     from backend.accounts.context import current_account
     if not request.cookies.get(acct_auth.COOKIE_NAME):
         return {"ok": True, "locked": False}
-    acct_auth.revoke_unlock(getattr(request.state, "owner_unlock_id", None))
+    _revoke_cookie_unlock(request)
     db = SessionLocal()
     try:
         accounts = acct_auth.load_accounts(db)
@@ -727,6 +735,10 @@ app.include_router(gmail_router, prefix="/api")
 app.include_router(generate_batch_router, prefix="/api")
 app.include_router(feedback_router, prefix="/api")
 app.include_router(translator_router, prefix="/api")
+app.include_router(apply_unlock_router, prefix="/api")
+app.include_router(apply_router, prefix="/api")
+app.include_router(apply_sending_router, prefix="/api")
+app.include_router(apply_settings_router, prefix="/api")
 
 # MCP server (read tools) for MCP clients; behind the same auth middleware as the API.
 try:
@@ -740,6 +752,8 @@ else:
     app.add_route(mcp_server.PATH, mcp_server.endpoint, include_in_schema=False)
 
 
+from fastapi.exception_handlers import request_validation_exception_handler as _request_validation_handler
+from fastapi.exceptions import RequestValidationError as _RequestValidationError
 from backend.api.errors import APIError as _APIError
 
 
@@ -755,6 +769,17 @@ async def _api_error_handler(request: Request, exc: _APIError):
 # A malformed UUID in a path (/api/jobs/abc) makes Postgres raise DataError deep in
 # the query; without this every id route answers 500 instead of 404.
 from sqlalchemy.exc import DataError as _SADataError
+
+
+@app.exception_handler(_RequestValidationError)
+async def _validation_error_handler(request: Request, exc: _RequestValidationError):
+    """The Apply routes use the Error schema, without the value (it can be a PIN or an answer). Every other route keeps the FastAPI body."""
+    if not request.url.path.startswith("/api/apply/"):
+        return await _request_validation_handler(request, exc)
+    names = [part for part in exc.errors()[0]["loc"][1:] if isinstance(part, str)]
+    return JSONResponse(status_code=422, content={
+        "code": "apply.invalid_value", "message": "A value is missing or not valid.",
+        "details": {"field": names[0] if names else None}})
 
 
 @app.exception_handler(_SADataError)
