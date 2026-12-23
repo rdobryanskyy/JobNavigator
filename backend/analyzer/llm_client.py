@@ -134,7 +134,7 @@ async def call_llm(prompt: str, system: str, max_tokens: int = 1200,
                 logger.warning(f"LLM primary exhausted {MAX_ATTEMPTS} attempts: {e}")
 
     # Try fallback with retries
-    if fallback_provider and fallback_model:
+    if fallback_provider and fallback_model and not _local_only.get():
         fb_caching = bool(cached_prefix) and fallback_provider == "claude_api"
         last_fallback_err = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -224,6 +224,7 @@ async def call_autofill_llm_stream(prompt: str, system: str, max_tokens: int = 4
     effort = _supported_effort(provider, cfg["effort"])
     cap = _output_cap(provider, max_tokens, effort)
 
+    _require_local_provider(provider)
     if provider in _KEYED_PROVIDERS:
         _require_own_key(provider, api_key)
     _require_model(provider, model)
@@ -325,9 +326,14 @@ def _openai_client(api_key: str, base_url: str | None, feature: str | None = Non
         headers = {"User-Agent": OPENCODE_USER_AGENT, "x-opencode-session": _opencode_session(feature)}
     else:
         headers = None
+    extra = {}
+    if _local_only.get():
+        # An env proxy or a redirect would send the data off this machine (ADR-0007).
+        from openai import DefaultAsyncHttpxClient
+        extra["http_client"] = DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)
     # Never None: the SDK would then read OPENAI_API_KEY, which must not reach OpenRouter,
     # OpenCode Go or LM Studio; OpenAI's own env key is resolved by `_openai_key` first (B3).
-    return AsyncOpenAI(api_key=api_key or "", base_url=base_url, default_headers=headers)
+    return AsyncOpenAI(api_key=api_key or "", base_url=base_url, default_headers=headers, **extra)
 
 
 def _claude_effort_kwargs(effort: str) -> dict:
@@ -477,6 +483,7 @@ async def _dispatch(provider: str, model: str, api_key: str,
                     prompt: str, system: str, max_tokens: int,
                     cached_prefix: str | None = None, effort: str = "") -> dict:
     """Route to the correct provider; only `claude_api` supports prompt caching, others get cached_prefix concatenated into the prompt (no cache discount). `effort` reaches only the providers in REASONING_EFFORTS."""
+    _require_local_provider(provider)
     _require_own_key(provider, api_key)
     _require_model(provider, model)
     effort = _supported_effort(provider, effort)
@@ -505,15 +512,17 @@ async def _dispatch(provider: str, model: str, api_key: str,
         # LM Studio serves an OpenAI-compatible API on :1234; no key (client wants a non-empty string).
         # The address is the owner's `lmstudio_base_url` setting, else LMSTUDIO_BASE_URL, else the
         # default; a containerised backend reaches the host at http://host.docker.internal:1234/v1.
-        base = local_base_url("lmstudio")
+        base = _server_url("lmstudio")
         # Thinking models (e.g. Qwen3) burn the whole max_tokens budget on reasoning and
         # return empty content; disable thinking for these structured-output calls.
         # LM Studio's OpenAI-compatible endpoint takes reasoning_effort="none" to turn it off.
-        return await _call_openai(combined, system, model, api_key or "lm-studio", max_tokens,
-                                  base_url=base,
-                                  extra_body={"reasoning_effort": "none"})
+        with _local_server_errors(provider):
+            return await _call_openai(combined, system, model, api_key or "lm-studio", max_tokens,
+                                      base_url=base,
+                                      extra_body={"reasoning_effort": "none"})
     elif provider == "ollama":
-        return await _call_ollama(combined, system, model, max_tokens, effort=effort)
+        with _local_server_errors(provider):
+            return await _call_ollama(combined, system, model, max_tokens, effort=effort)
     else:
         raise ValueError(f"Unknown LLM provider: {provider}")
 
@@ -563,6 +572,108 @@ async def _call_claude_api(prompt: str, system: str, model: str, api_key: str,
 # The backend resolves account policy; runners never read the application DB.
 from backend.cli_runner.protocol import CLITimeoutError, NonRetryableLLMError  # noqa: F401
 from backend.analyzer import runner_client
+
+
+# Local-only mode (ADR-0007, AC-27): the data goes only to a model server on this machine.
+# A new thread does not get the context of its caller, so start the block inside that thread.
+_local_only: ContextVar[bool] = ContextVar("jn_llm_local_only", default=False)
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "host.docker.internal")
+
+
+class LocalAIUnavailable(NonRetryableLLMError):
+    """Local-only mode has no local AI that it can use."""
+
+
+@contextmanager
+def local_only():
+    """Let the calls in this block use only a local provider, with no fallback."""
+    token = _local_only.set(True)
+    try:
+        yield
+    finally:
+        _local_only.reset(token)
+
+
+def _require_local_provider(provider: str) -> None:
+    if _local_only.get() and provider not in LOCAL_LLM_URLS:
+        raise LocalAIUnavailable(f"{provider} is not a local AI provider — pick LM Studio or Ollama")
+
+
+def _server_url(provider: str) -> str:
+    """The address of the local model server. In local-only mode it must be on this machine."""
+    base = local_base_url(provider)
+    if not _local_only.get():
+        return base
+    import httpx
+    try:
+        url = httpx.URL(base)  # the parser that sends the request
+    except httpx.InvalidURL:
+        url = None
+    if url is None or url.scheme not in ("http", "https") or url.userinfo or url.host not in _LOCAL_HOSTS:
+        raise LocalAIUnavailable(f"The {provider} address is not on this machine")
+    return base
+
+
+class OllamaError(RuntimeError):
+    """Ollama is not reachable (no status), or it answered with an HTTP error."""
+
+    def __init__(self, message: str, status_code: int | None = None, detail: str = ""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.detail = detail
+
+
+# The Job Seeker can load the model, so these end the pause as a restart of the server does.
+_RECOVERABLE_STATUS = (404, 408, 409, 425, 429)
+_NO_MODEL = re.compile(r"no models? (?:is |are )?loaded|model\b.*\bnot (?:found|loaded)", re.IGNORECASE)
+_CLOUD_MODEL = re.compile(r"[:-]cloud$", re.IGNORECASE)
+
+
+def _error_detail(e: Exception) -> str:
+    """The text of the server's error answer, without an address."""
+    detail = getattr(e, "detail", None) or getattr(e, "body", None) or ""
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("error") or ""
+    return re.sub(r"\w+://\S+", "", str(detail)).strip()[:200]
+
+
+@contextmanager
+def _local_server_errors(provider: str):
+    """In local-only mode, separate a pause from an error that waiting does not correct.
+
+    LocalAIUnavailable: the server is down, busy or has no model. NonRetryableLLMError: it
+    refused this request, or its answer is not usable."""
+    from openai import APIError
+    try:
+        yield
+    except NonRetryableLLMError:
+        raise
+    except (APIError, OllamaError) as e:
+        if not _local_only.get():
+            raise
+        status, detail = getattr(e, "status_code", None), _error_detail(e)
+        if status is None:
+            raise LocalAIUnavailable(f"The {provider} server did not answer ({type(e).__name__})") from e
+        message = f"The {provider} server answered HTTP {status}" + (f": {detail}" if detail else "")
+        permanent = 400 <= status < 500 and status not in _RECOVERABLE_STATUS and not _NO_MODEL.search(detail)
+        raise (NonRetryableLLMError if permanent else LocalAIUnavailable)(message) from e
+    except (ValueError, TypeError, AttributeError, LookupError) as e:  # not JSON, or another shape
+        if not _local_only.get():
+            raise
+        raise NonRetryableLLMError(f"The answer of the {provider} server is not usable") from e
+
+
+async def _require_model_on_this_machine(client, base: str, model: str) -> None:
+    """Refuse an Ollama cloud model: the local server would send the prompt to ollama.com.
+    An alias can hide the cloud tag, so ask the server too. That request has no private data."""
+    remote = _CLOUD_MODEL.search(model.strip())
+    if not remote:
+        response = await client.post(f"{base}/api/show", json={"model": model})
+        response.raise_for_status()
+        info = response.json()
+        remote = info.get("remote_host") or info.get("remote_model")
+    if remote:
+        raise LocalAIUnavailable(f"{model} is an Ollama cloud model — pick a model on this machine")
 
 
 async def _call_claude_code(prompt, system, model, max_tokens, effort=""):
@@ -764,9 +875,14 @@ async def _call_ollama(prompt: str, system: str, model: str, max_tokens: int, ef
     import httpx
     think = bool(effort) and effort != "none"
     try:
-        async with httpx.AsyncClient(timeout=OLLAMA_THINKING_TIMEOUT if think else 120) as client:
+        # Local-only mode ignores env proxies; httpx does not follow redirects by default.
+        async with httpx.AsyncClient(timeout=OLLAMA_THINKING_TIMEOUT if think else 120,
+                                     trust_env=not _local_only.get()) as client:
+            base = _server_url("ollama")
+            if _local_only.get():
+                await _require_model_on_this_machine(client, base, model)
             response = await client.post(
-                f"{local_base_url('ollama')}/api/generate",
+                f"{base}/api/generate",
                 json={
                     "model": model,
                     "prompt": prompt,
@@ -786,10 +902,12 @@ async def _call_ollama(prompt: str, system: str, model: str, max_tokens: int, ef
             detail = str((e.response.json() or {}).get("error") or "")[:200]
         except Exception:
             pass
-        raise RuntimeError(f"Ollama answered HTTP {e.response.status_code}"
-                           + (f": {detail}" if detail else "")) from None
+        raise OllamaError(f"Ollama answered HTTP {e.response.status_code}"
+                          + (f": {detail}" if detail else ""), e.response.status_code, detail) from None
     except httpx.HTTPError as e:
-        raise RuntimeError(f"Ollama is not reachable ({type(e).__name__})") from None
+        raise OllamaError(f"Ollama is not reachable ({type(e).__name__})") from None
+    if _local_only.get() and "response" not in data:
+        raise ValueError("no response field")
     text = (data.get("response") or "").strip()
     if not text and data.get("done_reason") == "length":
         # The reasoning filled num_predict before the answer began: a model that reasons even
