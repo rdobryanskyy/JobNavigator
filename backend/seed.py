@@ -866,6 +866,11 @@ END $$;""",
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lang_requirements JSONB",
         # job-feedback: sum of signal penalties per job, capped at 40 (AC-14).
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS signal_penalty INTEGER NOT NULL DEFAULT 0",
+        # automatic-application: PIN confirmations (ADR-0006, ADR-0008)
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS apply_confirmed_hash VARCHAR(64)",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS apply_confirmed_at TIMESTAMPTZ",
+        "ALTER TABLE resumes ADD COLUMN IF NOT EXISTS master_confirmed_hash VARCHAR(64)",
+        "ALTER TABLE resumes ADD COLUMN IF NOT EXISTS master_confirmed_at TIMESTAMPTZ",
     ] + ACCOUNT_INDEX_STATEMENTS
     # The account_id columns go first: every ORM query below selects them, so on an
     # existing database they must exist before any model is loaded.
@@ -1868,6 +1873,53 @@ def seed_persona(db):
     logger.info("Owner Persona seeded with empty nodes")
 
 
+# Persona work_auth key -> Verified Answer kind. The form asks about the US only.
+_US_ANSWER_KINDS = {
+    "authorized_us": "work_permit",
+    "work_auth_type": "work_permit_type",
+    "requires_sponsorship_now": "visa_sponsorship_now",
+    "requires_sponsorship_future": "visa_sponsorship_future",
+}
+
+
+def _us_answers(work_auth) -> dict:
+    """{kind: value} for the US answers that a Persona holds. Booleans become yes / no."""
+    out = {}
+    for key, kind in _US_ANSWER_KINDS.items():
+        raw = work_auth.get(key) if isinstance(work_auth, dict) else None
+        if raw is None or raw == "":
+            continue
+        value = raw if isinstance(raw, str) else json.dumps(raw)
+        out[kind] = {"true": "yes", "false": "no"}.get(value, value)
+    return out
+
+
+def migrate_us_answers(db):
+    """One time for each account: copy the Persona's US answers to verified_answers
+    (ADR-0004). persona_copied_at is the guard: without it, a restart would bring back
+    an answer that the Job Seeker deleted. An account without a Persona gets the guard too.
+    One commit for the copy and its guard."""
+    from backend.models.db import Account, ApplySettings, Persona, VerifiedAnswer, utcnow
+    for (account_id,) in db.query(Account.id).all():
+        persona = db.query(Persona).filter(Persona.account_id == account_id).first()
+        settings = db.query(ApplySettings).filter(ApplySettings.account_id == account_id).one_or_none()
+        if settings is not None and settings.persona_copied_at is not None:
+            continue
+        if persona is not None:
+            have = {kind for (kind,) in db.query(VerifiedAnswer.kind).filter(
+                VerifiedAnswer.account_id == account_id, VerifiedAnswer.country == "US")}
+            db.add_all([
+                VerifiedAnswer(account_id=account_id, kind=kind, country="US", value=value,
+                               origin="persona_copy", confirmed_at=persona.updated_at or utcnow())
+                for kind, value in _us_answers(persona.work_auth).items() if kind not in have
+            ])
+        if settings is None:
+            settings = ApplySettings(account_id=account_id)
+            db.add(settings)
+        settings.persona_copied_at = utcnow()
+    db.commit()
+
+
 def migrate_h1b_to_visa_cache(db):
     """One-time: copy legacy companies.h1b_* into visa_cache then drop those columns (Postgres only for the DROP; no-op once the columns are gone)."""
     from backend.models.db import VisaCache
@@ -1988,6 +2040,7 @@ def run_seeds():
             seed_mock_resume(db)
             migrate_sample_resume_pins(db)
             seed_persona(db)
+            migrate_us_answers(db)
             cleanup_removed_settings(db)
             migrate_llm_settings(db)
             clear_seeded_local_urls(db)

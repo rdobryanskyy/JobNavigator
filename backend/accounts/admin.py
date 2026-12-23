@@ -74,8 +74,13 @@ def empty_counts() -> dict:
 
 # ── Create ───────────────────────────────────────────────────────────────────
 
+# A PIN confirmation belongs to the person who made it: a copy starts unconfirmed (ADR-0006).
+_CONFIRMATION_COLUMNS = {"apply_confirmed_hash", "apply_confirmed_at",
+                         "master_confirmed_hash", "master_confirmed_at"}
+
+
 def _columns(model, skip=()):
-    skip = set(skip) | {"id", "account_id"}
+    skip = set(skip) | {"id", "account_id"} | _CONFIRMATION_COLUMNS
     return [c.key for c in model.__mapper__.column_attrs if c.key not in skip]
 
 
@@ -235,13 +240,16 @@ def clone_search(db, source_id):
 
 def seed_new_account(db, account_id) -> None:
     """The rows every account starts with: an empty Persona and the two built-in
-    extension searches. No commit."""
+    extension searches. The Apply settings row has the guard of the US answer copy, so a
+    later Persona change never becomes a Verified Answer. No commit."""
     from backend.accounts.owned import _empty_persona_fields
-    from backend.models.db import Persona
+    from backend.models.db import ApplySettings, Persona, utcnow
     from backend.seed import ensure_extension_searches
     with unscoped():
         if db.query(Persona.id).filter(Persona.account_id == account_id).first() is None:
             db.add(Persona(account_id=account_id, **_empty_persona_fields()))
+        if db.query(ApplySettings.id).filter(ApplySettings.account_id == account_id).first() is None:
+            db.add(ApplySettings(account_id=account_id, persona_copied_at=utcnow()))
         ensure_extension_searches(db, account_id)
 
 
@@ -406,6 +414,9 @@ def _delete_plan():
     parents' account."""
     from backend.models import db as m
     return [
+        ("answer_phrasings", m.AnswerPhrasing), ("verified_answers", m.VerifiedAnswer),
+        ("company_confirmations", m.CompanyConfirmation), ("blocklist_entries", m.BlocklistEntry),
+        ("apply_settings", m.ApplySettings),
         ("tracer_clicks", m.TracerClickEvent), ("tracer_links", m.TracerLink),
         ("interviews", m.Interview), ("applications", m.Application),
         ("cover_letters", m.CoverLetter), ("resumes", m.Resume),

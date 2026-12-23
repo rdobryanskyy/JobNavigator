@@ -239,6 +239,20 @@ def _seed(db, account_id, ids, text, token, persona_id):
             m.TracerClickEvent(id=ids["click_cl"], tracer_link_id=ids["tracer_link_cl"],
                                referrer_host=f"{token}.cl.{text}"),
         ])
+        db.flush()
+        answer_id, entry_id = uuid.uuid4(), uuid.uuid4()
+        db.add_all([
+            m.ApplySettings(unattended_off_reason=text),
+            m.VerifiedAnswer(id=answer_id, kind="other", country="US", value=text),
+            m.BlocklistEntry(id=entry_id, name=f"Block {text}", name_key=f"block {token}",
+                             kind="other"),
+        ])
+        db.flush()
+        db.add_all([
+            m.AnswerPhrasing(verified_answer_id=answer_id, text=text, text_hash=f"hash-{token}",
+                             lang="en"),
+            m.CompanyConfirmation(blocklist_entry_id=entry_id, company_key=f"co {text}"),
+        ])
         db.commit()
     db.expunge_all()
 

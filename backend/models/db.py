@@ -251,6 +251,9 @@ class Company(AccountScoped, Base):
     # See Search.warning_acknowledged_at — same contract, per company.
     warning_acknowledged_at = Column(DateTime(timezone=True), nullable=True)
     notes = Column(Text, nullable=True)
+    # The Job Seeker's PIN confirmation of name + scrape_urls (ADR-0006).
+    apply_confirmed_hash = Column(String(64), nullable=True)
+    apply_confirmed_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class VisaCache(Base):
@@ -684,6 +687,9 @@ class Resume(AccountScoped, Base):
     json_data = Column(JSON, default={})
     created_at = Column(DateTime(timezone=True), default=utcnow)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    # The Master CV confirmation of json_data (ADR-0008).
+    master_confirmed_hash = Column(String(64), nullable=True)
+    master_confirmed_at = Column(DateTime(timezone=True), nullable=True)
 
     parent = relationship("Resume", remote_side=[id], backref="tailored_versions")
     job = relationship("Job", backref="resumes")
@@ -853,6 +859,105 @@ class JobSignal(Base):
     job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False)
     signal_id = Column(UUID(as_uuid=True), ForeignKey("signals.id", ondelete="CASCADE"), nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Automatic Application: settings, answers, Blocklist ──────────────────────
+class ApplySettings(AccountScoped, Base):
+    """One row for each account. Not in `settings`: /api/settings can write there,
+    and these values must have a PIN (ADR-0006)."""
+
+    __tablename__ = "apply_settings"
+    __table_args__ = (UniqueConstraint("account_id", name="uq_apply_settings_account"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    sending_stopped_at = Column(DateTime(timezone=True), nullable=True)      # NULL = sending is active
+    unattended_enabled_at = Column(DateTime(timezone=True), nullable=True)   # NULL = Unattended Mode is off
+    unattended_off_reason = Column(String(40), nullable=True)
+    min_score = Column(Integer, nullable=False, default=80)    # 70-100, checked in code
+    daily_limit = Column(Integer, nullable=False, default=5)   # 1-10, checked in code
+    allowed_ats = Column(JSON, nullable=False, default=list)
+    trial_run_since = Column(DateTime(timezone=True), nullable=True)         # NULL = count all
+    no_current_employer_confirmed_at = Column(DateTime(timezone=True), nullable=True)
+    persona_copied_at = Column(DateTime(timezone=True), nullable=True)       # guard of migrate_us_answers
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+# One answer for each kind and country. 'other' is free: it covers many different questions.
+_ONE_ANSWER_WHERE = "country IS NOT NULL AND kind <> 'other'"
+
+
+class VerifiedAnswer(AccountScoped, Base):
+    __tablename__ = "verified_answers"
+    __table_args__ = (
+        Index("uq_verified_answers_account_kind_country", "account_id", "kind", "country",
+              unique=True, postgresql_where=text(_ONE_ANSWER_WHERE),
+              sqlite_where=text(_ONE_ANSWER_WHERE)),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    kind = Column(String(32), nullable=False)
+    country = Column(String(2), nullable=True)   # ISO 3166-1 alpha-2; NULL = no country
+    value = Column(Text, nullable=False)
+    origin = Column(String(16), nullable=False, default="job_seeker")   # job_seeker | persona_copy
+    confirmed_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class AnswerPhrasing(AccountScoped, Base):
+    """A question as a form wrote it. One phrasing leads to one Verified Answer."""
+
+    __tablename__ = "answer_phrasings"
+    __table_args__ = (UniqueConstraint("account_id", "text_hash", name="uq_answer_phrasings_account_hash"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    verified_answer_id = Column(UUID(as_uuid=True), ForeignKey("verified_answers.id", ondelete="CASCADE"),
+                                nullable=False, index=True)
+    text = Column(Text, nullable=False)
+    text_hash = Column(String(64), nullable=False)   # SHA-256 without case and punctuation
+    lang = Column(String(2), nullable=True)          # de | en
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class BlocklistEntry(AccountScoped, Base):
+    __tablename__ = "blocklist_entries"
+    __table_args__ = (UniqueConstraint("account_id", "name_key", name="uq_blocklist_entries_account_key"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    name = Column(String, nullable=False)
+    name_key = Column(String, nullable=False)   # name without legal form, country and case
+    kind = Column(String(20), nullable=False)   # current_employer | related | other
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class CompanyConfirmation(AccountScoped, Base):
+    """The Job Seeker's decision "this is a different company" for one Blocklist entry."""
+
+    __tablename__ = "company_confirmations"
+    __table_args__ = (UniqueConstraint("blocklist_entry_id", "company_key",
+                                       name="uq_company_confirmations_entry_company"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id = _account_fk()
+    blocklist_entry_id = Column(UUID(as_uuid=True), ForeignKey("blocklist_entries.id", ondelete="CASCADE"),
+                                nullable=False)
+    company_key = Column(String, nullable=False)   # same normalization as BlocklistEntry.name_key
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ApplyWorkerState(Base):
+    """One row for the whole install (id = 1): one worker serves all accounts."""
+
+    __tablename__ = "apply_worker_state"
+
+    id = Column(Integer, primary_key=True, autoincrement=False)
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    last_submission_finished_at = Column(DateTime(timezone=True), nullable=True)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
