@@ -56,13 +56,25 @@ export function _resetPageAccount() { pageAccount = null; changedTo = null; swit
 const isWrite = (config) => WRITE_METHODS.includes(String(config?.method || 'get').toLowerCase());
 const isSwitch = (config) => SWITCH_PATHS.some((p) => String(config?.url || '').startsWith(p));
 
-// Attach API key from localStorage as a fallback header (extension + API client parity)
-api.interceptors.request.use((config) => {
-  const apiKey = localStorage.getItem('jobnavigator_api_key') || '';
-  if (apiKey) {
-    config.headers['X-API-Key'] = apiKey;
+// The server refuses the human-only commands for a request with X-API-Key (AC-33). So the
+// stored key only renews the session cookie, and the header is a fallback without a cookie.
+const SESSION_PATH = '/auth/set-session';
+const isSession = (config) => String(config?.url || '').startsWith(SESSION_PATH);
+const storedKey = () => localStorage.getItem('jobnavigator_api_key') || '';
+let session = null;              // { key, ready }: ready resolves with true if the cookie is set
+function ensureSession(key) {
+  if (session?.key !== key) {
+    const ready = api.post(SESSION_PATH, { api_key: key }).then(() => true, () => false);
+    session = { key, ready };
   }
-  if (isWrite(config)) {
+  return session.ready;
+}
+// Test hook: forget the session.
+export function _resetSession() { session = null; }
+
+api.interceptors.request.use(async (config) => {
+  const key = isSession(config) ? '' : storedKey();
+  if (isWrite(config) && !isSession(config)) {
     // a stale page writes nothing (the reload notice is up)
     if (changedTo && !isSwitch(config)) {
       const e = new Error('account_changed');
@@ -76,6 +88,7 @@ api.interceptors.request.use((config) => {
     inflight.add(p);
     config._jnDone = () => { inflight.delete(p); done(); };
   }
+  if (key && !(await ensureSession(key))) config.headers['X-API-Key'] = key;
   return config;
 });
 
@@ -105,7 +118,8 @@ export function authFailure(error) {
     const s = parseInt(r.headers?.['retry-after'], 10);
     return { kind: 'pin_cooldown', retryAfter: Number.isFinite(s) && s > 0 ? s : 30 };
   }
-  if (r.status === 401) return { kind: 'login' };
+  // 401 `apply.wrong_pin` is the answer of the apply PIN dialog, not a lost sign-in
+  if (r.status === 401 && !String(r.data?.code || '').startsWith('apply.')) return { kind: 'login' };
   return null;
 }
 
@@ -136,6 +150,12 @@ api.interceptors.response.use(
     }
     noteAccount(r);
     const f = authFailure(error);
+    // the cookie ended while the page was open: renew it and send the request one more time
+    if (f?.kind === 'login' && storedKey() && !isSession(error.config) && !error.config._jnRetried
+        && !error.config.headers?.['X-API-Key']) {
+      session = null;
+      return api.request({ ...error.config, _jnRetried: true });
+    }
     if (f?.kind === 'account') {
       window.dispatchEvent(new CustomEvent('jn:account-required'));
     } else if (f?.kind === 'login') {

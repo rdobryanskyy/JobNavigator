@@ -20,6 +20,7 @@ import Settings from './screens/Settings'
 import Persona from './screens/Persona'
 import Stats from './screens/Stats'
 import Signals from './screens/Signals'
+import Apply from './screens/Apply'
 import axios from 'axios'
 import { TitleSync } from './useTitle'
 import { alreadyWelcomed, newUiPending, markWelcomed, markNewUiSeen } from './onboarding'
@@ -142,6 +143,7 @@ function App() {
           <Route path="persona" element={<Persona />} />
           <Route path="stats" element={<Stats />} />
           <Route path="signals" element={<Signals />} />
+          <Route path="apply" element={<Apply />} />
         </Route>
         {/* labRoute returns null when design-base/ is absent; React skips a null child. */}
         {labRoute('ToastLab', '/toasts')}
