@@ -10,6 +10,7 @@ import json
 import pytest
 
 from backend.apply import snapshots, sources
+from backend.tests.apply_preparation_harness import by_id, question
 from backend.tests.apply_routes_harness import (  # noqa: F401 (fixtures)
     APPS, browser, client, error, ok, owner, person, setup, started,
 )
@@ -262,3 +263,84 @@ def test_the_summary_is_a_place_of_its_own(browser, setup, started):
 
     assert PEOPLE in json.loads(_documents_text(setup, package_id)[0])["summary"]
     assert [f["text"] for f in _unsourced(setup, package_id)] == [PEOPLE]
+
+
+# ── Answers ──────────────────────────────────────────────────────────────────
+
+def _drafted(setup, text, *extra, more=()):
+    return _ready(setup, *extra, answers=[
+        {"question_id": "question_1003", "answer": text, "source_ref": None}, *more])
+
+
+@pytest.mark.parametrize("end", ["", "."])
+def test_each_sentence_of_a_new_fact_in_an_answer_is_checked(browser, setup, started, end):
+    package_id = _drafted(setup, f"{INVENTED} {LED}")
+    fact, = _unsourced(setup, package_id)
+
+    body = ok(_edit(browser, package_id, (fact, f"{LED} {PEOPLE[:-1]}{end}")))
+
+    assert body["status"] == "needs_input"
+    assert [f["text"] for f in _unsourced(setup, package_id)] == [PEOPLE]
+
+
+def test_a_typed_answer_gets_no_fact_of_another_answer(browser, setup, started):
+    place = question("q_place", "Where do you prefer to sit?", options=("Mainz", "Berlin"))
+    office = question("q_office", "Which office do you prefer?")
+    package_id = _drafted(setup, CONTROL, place, office,
+                          more=[{"question_id": "q_place", "answer": "Mainz"}])
+    river = "I like the river in Mainz."
+
+    ok(_patch(browser, package_id, open_answers=[{"question_id": "q_office", "value": river}]))
+
+    assert river not in [f["text"] for f in setup.package(package_id).facts]
+
+
+def test_an_edit_keeps_the_line_breaks_of_the_other_text(browser, setup, started):
+    package_id = _drafted(setup, f"{INVENTED}\n\n{LED}\n{CONTROL}")
+    fact, = _unsourced(setup, package_id)
+
+    ok(_edit(browser, package_id, (fact, SUMMARY)))
+    answers = by_id(setup.package(package_id).answers)
+    assert answers["question_1003"]["value"] == f"{SUMMARY}\n\n{LED}\n{CONTROL}"
+
+
+# ── Rare documents ───────────────────────────────────────────────────────────
+
+def test_a_repeated_sentence_does_not_move_the_place(browser, setup, started):
+    cats = "I like cats."
+    package_id = _ready(setup, body_paragraphs=[
+        f"{cats} I like dogs. {cats}", f"{cats} I like birds."])
+    second = [f for f in _unsourced(setup, package_id) if f["text"] == cats][1]
+
+    ok(_edit(browser, package_id, (second, CONTROL)))
+
+    assert _paragraphs(setup, package_id) == [
+        f"{cats} I like dogs. {cats}", f"{CONTROL} I like birds."]
+
+
+def test_two_entries_of_one_employer_keep_their_own_sources(browser, setup, started):
+    data = copy.deepcopy(CV)
+    for entry, dates in zip(data["experience"], ("2021 - 2023", "2018 - 2020")):
+        entry.pop("date")
+        entry.update(company="Acme GmbH", title="Developer", dates=dates)
+    _confirm_master(setup, data)
+    package_id = _ready(setup, experience=copy.deepcopy(data["experience"]), consents=[POOL])
+
+    body = ok(_patch(browser, package_id, consents=[{"consent_id": "c_pool", "accepted": True}]))
+
+    assert body["status"] == "ready" and _unsourced(setup, package_id) == []
+
+
+def test_the_same_edit_checks_again_after_a_new_confirmation(browser, setup, started):
+    package_id = _ready(setup, consents=[POOL])
+    choice = [{"consent_id": "c_pool", "accepted": True}]
+    confirmed = setup.master.master_confirmed_hash
+    setup.master.master_confirmed_hash = None
+    setup.db.commit()
+    assert ok(_patch(browser, package_id, consents=choice))["status"] == "needs_input"
+
+    setup.master.master_confirmed_hash = confirmed
+    setup.db.commit()
+
+    assert ok(_patch(browser, package_id, consents=choice))["status"] == "ready"
+    assert _unsourced(setup, package_id) == []

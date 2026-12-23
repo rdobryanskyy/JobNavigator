@@ -12,7 +12,9 @@ from types import SimpleNamespace
 
 from sqlalchemy.exc import IntegrityError
 
-from backend.apply import answers as verified, fact_places, repo, repo_settings, snapshots
+from backend.apply import (
+    answers as verified, documents, fact_places, repo, repo_settings, snapshots,
+)
 from backend.apply.domain.questions import has_sensitive_topic, match_option, question_kind
 from backend.apply.domain.shapes import DOCUMENT_COLUMNS
 from backend.apply.preparation_draft import draft_status
@@ -93,11 +95,8 @@ def _edit_consents(consents: list, choices: dict) -> list:
 
 # ── Facts ────────────────────────────────────────────────────────────────────
 
-def _fact_texts(package, slots: list, answers: list, edits: dict) -> dict:
+def _fact_texts(package, places: dict, answers: list, edits: dict) -> dict:
     """{(document, path): text} of the places that `edits` changes."""
-    if not edits.keys() <= {f["fact_id"] for f in package.facts}:
-        raise UnknownItem("fact_edits")
-    places = fact_places.find_places(package.facts, slots)
     same_answers = {a["question_id"] for a, old in zip(answers, package.answers) if a is old}
     changes = []
     for fact_id, new in edits.items():
@@ -108,6 +107,21 @@ def _fact_texts(package, slots: list, answers: list, edits: dict) -> dict:
             raise UnknownItem("fact_edits")
         changes.append((place, " ".join((new or "").split())))
     return fact_places.new_texts(changes)
+
+
+def _stated(package, places: dict, fact_edits: dict, long_sources: frozenset) -> dict:
+    """{question_id: texts} of the claims in the answers: the old facts and the new texts."""
+    stated = {}
+    for fact in package.facts:
+        if fact["document"] == "answer" and fact["fact_id"] in places:
+            new = fact_edits.get(fact["fact_id"]) or ""
+            stated.setdefault(places[fact["fact_id"]][0].path[1], set()).update(
+                [fact["text"], *documents._parts(new, long_sources)])
+    return stated
+
+
+def _without_ids(facts: list) -> list:
+    return [{**fact, "fact_id": None} for fact in facts]
 
 
 def _open_items(items: list, before: list, answers: list, facts: list) -> list:
@@ -140,8 +154,12 @@ def _result(db, package, resume, letter, edits: Edits) -> dict | None:
     answers = _edit_answers(package.answers, edits.open_answers)
     consents = _edit_consents(package.consents, edits.consents)
     master = fact_places.current_master(db)
-    slots = fact_places.slots_of(cv_data, letter_data, package.answers, master)
-    texts = _fact_texts(package, slots, answers, edits.fact_edits)
+    confirmed = repo_settings.list_answers(db, kind="fact")
+    long_sources = documents._long_sources(master, confirmed)
+    places = fact_places.find_places(
+        package.facts, fact_places.slots_of(cv_data, letter_data, package.answers, master),
+        long_sources)
+    texts = _fact_texts(package, places, answers, edits.fact_edits)
     new_cv = fact_places.changed_cv(cv_data, texts) if resume else None
     new_letter = fact_places.changed_letter(letter_data, texts) if letter else None
     if new_letter != letter_data and not new_letter["body_paragraphs"]:
@@ -149,20 +167,23 @@ def _result(db, package, resume, letter, edits: Edits) -> dict | None:
     typed = {path[1]: text for (document, path), text in texts.items() if document == "answer"}
     answers = [_with_value(a, typed[a["question_id"]], "fact_edits")
                if a["question_id"] in typed else a for a in answers]
-    if (answers, consents, new_cv, new_letter) == (
-            package.answers, package.consents, cv_data, letter_data):
-        return None
-    stated = {f["text"] for f in package.facts if f["document"] == "answer"} | {
-        " ".join(new.split()) for fact_id, new in edits.fact_edits.items() if new}
-    return _checked(db, package, answers, consents, new_cv, new_letter, master, stated)
+    stated = _stated(package, places, edits.fact_edits, long_sources)
+    result = _checked(db, package, answers, consents, new_cv, new_letter,
+                      lambda checked: fact_places.facts_of(
+                          new_cv, new_letter, checked, master, confirmed, stated))
+    before = (package.answers, package.consents, cv_data, letter_data,
+              _without_ids(package.facts))
+    after = (*(result[name] for name in ("answers", "consents", "cv", "letter")),
+             _without_ids(result["facts"]))
+    return None if after == before else result
 
 
-def _checked(db, package, answers, consents, cv, letter, master, stated) -> dict:
+def _checked(db, package, answers, consents, cv, letter, make_facts) -> dict:
     """The values with all answers and sources checked again."""
     draft = SimpleNamespace(answers=answers, facts=[], open_items=package.open_items,
                             status="preparing")
     verified.ask_again_if_outdated(db, draft)
-    facts = fact_places.facts_of(db, cv, letter, draft.answers, master, stated)
+    facts = make_facts(draft.answers)
     items = _open_items(draft.open_items, package.answers, draft.answers, facts)
     status, code, detail = draft_status(items, consents)
     if code is None and package.reason_code not in _DRAFT_REASONS:

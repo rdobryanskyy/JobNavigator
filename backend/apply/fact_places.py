@@ -7,7 +7,7 @@ Do not log document text here.
 import re
 from dataclasses import dataclass
 
-from backend.apply import documents, repo_settings, sources
+from backend.apply import documents, sources
 from backend.apply.domain.fact_forms import _split_line
 
 DRAFTED = ("model_draft", "job_seeker")   # the answers whose text is free
@@ -27,10 +27,10 @@ class Slot:
 def _cv_slots(data: dict, master: dict) -> list:
     slots = []
     if isinstance(data.get("summary"), str):
-        slots.append(Slot("cv", ("summary",), documents._one_line(data["summary"])))
+        slots.append(Slot("cv", ("summary",), data["summary"]))
     for i, entry in enumerate(data.get("experience") or []):
         bullets = entry.get("bullets") if isinstance(entry, dict) else None
-        slots += [Slot("cv", ("bullet", i, j), documents._one_line(bullet))
+        slots += [Slot("cv", ("bullet", i, j), bullet)
                   for j, bullet in enumerate(bullets if isinstance(bullets, list) else [])
                   if isinstance(bullet, str)]
     known_labels = documents._rows(master.get("skills"))
@@ -47,28 +47,40 @@ def slots_of(cv: dict | None, letter: dict | None, answers: list, master: dict) 
     paragraphs = (letter or {}).get("body_paragraphs") or []
     return [
         *_cv_slots(cv or {}, master),
-        *(Slot("cover_letter", ("paragraph", i), documents._one_line(text))
+        *(Slot("cover_letter", ("paragraph", i), text)
           for i, text in enumerate(paragraphs) if isinstance(text, str)),
-        *(Slot("answer", ("answer", a["question_id"]), documents._one_line(a["value"]))
+        *(Slot("answer", ("answer", a["question_id"]), a["value"])
           for a in answers if a["source"] in DRAFTED and a["value"])]
 
 
 def _find(slot: Slot, text: str, start: int) -> tuple | None:
     if slot.is_whole:
         return (0, len(text)) if slot.text == text and not start else None
-    match = re.compile(rf"(?:^|(?<= )){re.escape(text)}(?= |$)").search(slot.text, start)
+    words = r"\s+".join(re.escape(word) for word in text.split())   # a fact is one line
+    match = re.compile(rf"(?<!\S){words}(?!\S)").search(slot.text, start)
     return match.span() if match else None
 
 
-def find_places(facts: list, slots: list) -> dict:
+def _slot_numbers(facts: list, slots: list, long_sources: frozenset) -> list | None:
+    """The slot of each fact, if the texts still give these facts. A sentence can be repeated."""
+    parts = [(i, part) for i, slot in enumerate(slots) for part in (
+        [slot.text] if slot.is_whole else documents._parts(slot.text, long_sources))]
+    if [part for _, part in parts] != [fact["text"] for fact in facts]:
+        return None
+    return [i for i, _ in parts]
+
+
+def find_places(facts: list, slots: list, long_sources: frozenset) -> dict:
     """{fact_id: (slot, start, end)}. A fact whose text is gone has no place."""
     places = {}
     for document in {fact["document"] for fact in facts}:
         own = [slot for slot in slots if slot.document == document]
+        of_document = [fact for fact in facts if fact["document"] == document]
+        numbers = _slot_numbers(of_document, own, long_sources)
         index, start = 0, 0
-        for fact in facts:
-            if fact["document"] != document:
-                continue
+        for n, fact in enumerate(of_document):
+            if numbers and numbers[n] != index:
+                index, start = numbers[n], 0
             for i in range(index, len(own)):
                 span = _find(own[i], fact["text"], start if i == index else 0)
                 if span:
@@ -87,11 +99,11 @@ def new_texts(changes: list) -> dict:
     for slot, edits in by_slot.items():
         text = slot.text
         for start, end, new in sorted(edits, reverse=True):   # the last first: places stay true
-            rest = text[end:]
+            rest = text[end:] if new else text[end:].lstrip(" ")
             if new and rest.strip() and new[-1] not in ".!?":
                 new += "."   # else it becomes one sentence with the next one
             text = text[:start] + new + rest
-        texts[slot.document, slot.path] = documents._one_line(text)
+        texts[slot.document, slot.path] = text.strip()
     return texts
 
 
@@ -147,20 +159,31 @@ def changed_letter(data: dict, new: dict) -> dict:
 
 # ── The facts of the documents ───────────────────────────────────────────────
 
-def _master_entry(entry, experience: list) -> int:
-    """The index of the same work in the Master CV, or -1. A new Master CV can have a new order."""
-    def words(item, *keys):
-        return [str(item.get(key) or "").strip().casefold() for key in keys]
+def _identity(entry) -> tuple:
+    keys = ("company", "title", "date", "dates", "years", "year")
+    item = entry if isinstance(entry, dict) else {}
+    return tuple(str(item.get(key) or "").strip().casefold() for key in keys)
 
-    if not isinstance(entry, dict):
-        return -1
-    same = [i for i, item in enumerate(experience) if isinstance(item, dict)
-            and words(item, "company") == words(entry, "company")]
-    exact = [i for i in same if words(experience[i], "title", "date") == words(
-        entry, "title", "date")]
-    if exact:
-        return exact[0]
-    return same[0] if len(same) == 1 else -1
+
+def _master_entries(entries: list, experience: list) -> list:
+    """For each CV entry, the index of the same work in the Master CV, or -1.
+
+    A new Master CV can have a new order. Of equal entries, each one takes the next one.
+    """
+    masters = [_identity(item) for item in experience]
+    found, used = [], set()
+    for own in map(_identity, entries):
+        same = [i for i, master in enumerate(masters) if own[0] and master[0] == own[0]]
+        exact = [i for i, master in enumerate(masters) if any(own) and master == own]
+        free = [i for i in exact if i not in used]
+        index = -1
+        if exact:
+            index = free[0] if free else -1
+        elif len(same) == 1:
+            index = same[0]
+        used.add(index)
+        found.append(index)
+    return found
 
 
 def current_master(db) -> dict:
@@ -170,19 +193,23 @@ def current_master(db) -> dict:
     return {**data, "experience": experience if isinstance(experience, list) else []}
 
 
-def facts_of(db, cv: dict | None, letter: dict | None, answers: list, master: dict,
-             stated: set) -> list:
+def _is_stated(text: str, stated: set) -> bool:
+    """True if the claim has a stated text, or is a part of it. The last period can be new."""
+    claim = text.rstrip(".!?")
+    return any(known in claim or claim in known for known in (s.rstrip(".!?") for s in stated))
+
+
+def facts_of(cv: dict | None, letter: dict | None, answers: list, master: dict,
+             confirmed: list, stated: dict) -> list:
     """All facts of the full texts, with the sources of this moment (ADR-0008).
 
-    `stated`: the texts in the answers that are claims. The other text of an answer that the
-    Job Seeker typed is the answer itself.
+    `stated`: {question_id: texts that are claims}. The other text of an answer that the Job
+    Seeker typed is the answer itself.
     """
-    confirmed = repo_settings.list_answers(db, kind="fact")
     long_sources = documents._long_sources(master, confirmed)
     claims = []
     if cv is not None:
-        entries = [_master_entry(entry, master["experience"])
-                   for entry in cv.get("experience") or []]
+        entries = _master_entries(cv.get("experience") or [], master["experience"])
         claims += [claim if claim["entry"] is None else {**claim, "entry": entries[claim["entry"]]}
                    for claim in documents._cv_claims(cv, master, long_sources)]
     for paragraph in (letter or {}).get("body_paragraphs") or []:
@@ -191,5 +218,5 @@ def facts_of(db, cv: dict | None, letter: dict | None, answers: list, master: di
         if answer["source"] in DRAFTED:
             claims += [claim for claim in documents._claims("answer", answer["value"], long_sources)
                        if answer["source"] == "model_draft"
-                       or any(text in claim["text"] or claim["text"] in text for text in stated)]
+                       or _is_stated(claim["text"], stated.get(answer["question_id"], ()))]
     return documents._facts(claims, master, confirmed)
