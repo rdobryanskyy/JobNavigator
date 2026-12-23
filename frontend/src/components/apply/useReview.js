@@ -21,7 +21,7 @@ export function useReview(application, guard, onChanged) {
     const done = saved.current
     saved.current = null
     if (done) setDrafts((d) => without(d, done))
-    onChanged?.()
+    onChanged?.(next)
   }
 
   const reload = async () => {

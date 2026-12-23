@@ -38,6 +38,10 @@ async function readBlobError(error) {
 export const getSnapshotDocument = (snapshot, name) => body(api.get(
   `/apply/snapshots/${encodeURIComponent(snapshot)}/documents/${name}`, { responseType: 'blob' },
 )).catch(readBlobError)
+// The document itself, for an Application without a copy. `kind`: resumes | cover-letters.
+export const getDocument = (kind, id) => body(api.get(
+  `/${kind}/${encodeURIComponent(id)}/pdf`, { responseType: 'blob' },
+)).catch(readBlobError)
 
 // Apply settings (T34). The Blocklist, the answers and each confirmation need the PIN.
 const page = (path) => (after) => body(api.get(path, { params: { after: after || undefined } }))
@@ -77,6 +81,8 @@ const ERROR_TEXT = {
   'apply.fact_not_found': 'This fact was not found.',
   'apply.fact_changed': 'The text of the fact changed. Examine it again.',
   'apply.document_not_found': 'This document was not found.',
+  'apply.submission_not_found': 'This Submission was not found.',
+  'apply.submission_active': 'A Submission is in the queue or runs now. Wait until it ends.',
 }
 // The server writes its messages for the contract; the dashboard shows its own text.
 export const errorText = (error, fallback) => ERROR_TEXT[errorCode(error)] || fallback
@@ -103,3 +109,21 @@ const UNATTENDED_TEXT = {
 export const unattendedErrorText = (error) =>
   UNATTENDED_TEXT[errorCode(error)]?.(error.response.data.details || {})
   || errorText(error, 'The change was not saved. Try again.')
+
+// The queue, the stop, the record and the Handoff (T33).
+// `Stop all` needs no PIN. The time limit makes a silent server an error with a retry.
+const STOP_TIMEOUT_MS = 15000
+const submissionPath = (id) => at('/apply/submissions', id)
+
+export const listSubmissions = ({ status, after } = {}) =>
+  body(api.get('/apply/submissions', { params: { status: status || undefined, after: after || undefined } }))
+export const getSubmission = (id) => body(api.get(submissionPath(id)))
+export const cancelSubmission = (id) => body(api.post(`${submissionPath(id)}/cancel`))
+export const resolveSubmissionResult = (id, received) =>
+  body(api.post(`${submissionPath(id)}/result`, { received }))
+export const markSubmissionError = (id) => body(api.post(`${submissionPath(id)}/error-mark`))
+export const getSendingState = () => body(api.get('/apply/sending'))
+export const stopSending = () => body(api.post('/apply/sending/stop', null, { timeout: STOP_TIMEOUT_MS }))
+export const resumeSending = () => body(api.post('/apply/sending/resume'))
+export const markSubmittedManually = (id) => body(api.post(`${applicationPath(id)}/manual-submission`, {}))
+export const deleteApplicationCopies = (id) => body(api.delete(`${applicationPath(id)}/copies`))
