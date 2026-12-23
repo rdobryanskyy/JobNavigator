@@ -242,6 +242,8 @@ POST /api/resumes/import-pdf
 POST /api/cover-letters
 POST /api/persona/import
 PATCH /api/jobs/{job_id}
+GET /api/apply/master-cvs
+POST /api/apply/master-cvs/{resume_id}/confirmation
 GET /api/stats/score-distribution
 """
 ROUTES.update({tuple(line.split()): (NONE, []) for line in _NO_CONTENT.split("\n") if line})

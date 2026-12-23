@@ -84,6 +84,8 @@ PARAM_MODELS = {
     "link_id": "tracer_link",
     "tracer_link_id": "tracer_link",
     "persona_id": "persona",
+    "entry_id": "blocklist_entry",
+    "answer_id": "verified_answer",
 }
 PLURAL_PARAMS = {"job_ids": "job", "resume_ids": "resume", "company_ids": "company",
                  "search_ids": "search", "app_ids": "application",
@@ -153,7 +155,7 @@ def _ids():
     return {k: uuid.uuid4() for k in (
         "search", "company", "job", "job_new", "application", "interview", "resume", "tailored",
         "cover_letter", "tracer_link", "click", "tracer_link_cl", "click_cl", "activity", "llm", "job_run", "scrape_log",
-        "location")}
+        "location", "blocklist_entry", "verified_answer")}
 
 
 def _seed(db, account_id, ids, text, token, persona_id):
@@ -240,7 +242,7 @@ def _seed(db, account_id, ids, text, token, persona_id):
                                referrer_host=f"{token}.cl.{text}"),
         ])
         db.flush()
-        answer_id, entry_id = uuid.uuid4(), uuid.uuid4()
+        answer_id, entry_id = ids["verified_answer"], ids["blocklist_entry"]
         db.add_all([
             m.ApplySettings(unattended_off_reason=text),
             m.VerifiedAnswer(id=answer_id, kind="other", country="US", value=text),
