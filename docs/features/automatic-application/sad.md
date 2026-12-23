@@ -4,7 +4,7 @@ owner: "Tech Lead (Rostyslav Dobryanskyy)"
 reviewers: ["Tech Lead", "Security Lead"]
 updated_at: "2026-12-23"
 feature_size: "M"
-target_surfaces: []  # filled in §4 — subset of: backend-service | web-frontend | mobile-app | desktop-app | cli | worker | library-sdk. Read (never re-derived) by api/sequences/tasks/plan-tests/review → _shared/surfaces.md
+target_surfaces: ["backend-service", "web-frontend", "worker"]
 ---
 
 # Software Architecture Document — automatic-application
@@ -102,17 +102,18 @@ C4Context
 
 ## 4. Solution strategy
 
-<!-- 🎯 Why: the 3–4 STRATEGIC PILLARS that each ADR comes from. Without §4, each ADR looks random,
-     because there is no umbrella. ⭐ The densest section. The blast-radius gate almost always fires here
-     (the decisions are irreversible + multi-module).
-     📋 Write: 3–4 choices. Give each a heading + 2–3 sentences of rationale.
-     📌 «Store content as a table of typed blocks» is a pillar. ADR-0001 comes from it. -->
+**Target surfaces:** `backend-service`, `web-frontend`, `worker`. Backend готує Application і приймає рішення Job Seeker. Web-frontend — наявний React SPA; нового UI-стека немає, нові екрани використовують його компоненти, `theme.css` і `api.js` (рішення вже прийняте в [job-navigator ADR-0002](../job-navigator/adr/0002-keep-react-spa-for-web-frontend.md)). Worker відкриває Employer Form у власному браузері. Chrome-розширення не відправляє Application.
 
 **Top strategic choices (the seeds for ADRs):**
 
-1. **<e.g. Module isolation through events>** — <2–3 sentences citing quality goals + constraints>.
-2. **<e.g. Single-store persistence>** — <2–3 sentences>.
-3. **<e.g. Server-rendered read side>** — <2–3 sentences>.
+1. **Окремий worker для форм** — Submission не залежить від відкритого браузера Job Seeker, а перезапуск backend чи ворожа сторінка форми не зачіпає API. Worker не використовує `_STEALTH_ARGS` і не приховує автоматизацію, бо система не обходить захист від ботів (§2). → [ADR-0001](./adr/0001-run-submissions-in-separate-worker-container.md)
+2. **PostgreSQL як черга і як запис** — Одна таблиця `submissions` є чергою, станом і журналом. Worker зберігає позначку перед натисканням «відправити», тому після збою система знає, що натискання могло відбутися, і не повторює спробу (ціль 2). → [ADR-0002](./adr/0002-use-postgresql-table-as-submission-queue.md)
+3. **Approval стосується незмінної копії** — Approval посилається на SHA-256 копії з PDF, відповідями, згодами й текстом вакансії. Worker відправляє саме ці байти. → [ADR-0003](./adr/0003-freeze-approved-content-as-hashed-snapshot-in-database.md)
+4. **Правда має джерело** — Verified Answer зберігається в окремих таблицях із країною, датою та формулюваннями ([ADR-0004](./adr/0004-store-verified-answers-in-dedicated-tables.md)). Кожен факт має посилання на джерело, яке перевіряє код, а не модель ([ADR-0008](./adr/0008-link-facts-to-sources-and-check-them-in-code.md)). Обидва рішення підтримують ціль 1.
+5. **Окремий адаптер для кожної системи добору персоналу** — Адаптер точно знає структуру однієї системи. Невідома форма або поле веде до Handoff, а не до здогадки. → [ADR-0005](./adr/0005-use-one-adapter-per-recruitment-system.md)
+6. **Рішення приймає тільки людина** — Approval, Send Limits, Blocklist, Verified Answer і список дозволених систем потребують PIN; запити MCP та API-ключа система відхиляє. «Зупинити все» PIN не потребує (ціль 3). → [ADR-0006](./adr/0006-require-pin-unlock-for-human-only-commands.md)
+7. **Тільки локальний AI Provider** — Підготовка працює в режимі local-only всередині `call_llm`, без резервного провайдера. → [ADR-0007](./adr/0007-enforce-local-only-mode-in-shared-llm-client.md)
+8. **Нові таблиці для Application** — Наявна таблиця `applications` лишається трекером поданих заявок. Рядок трекера виникає після підтвердженої або ручної подачі. → [ADR-0009](./adr/0009-keep-application-packages-in-new-tables.md)
 
 Each tactical decision in later sections must trace to one of these seeds. A tactical decision that *contradicts* a strategic choice is a red flag. Show it in §11.
 
