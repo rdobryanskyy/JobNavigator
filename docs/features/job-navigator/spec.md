@@ -27,11 +27,14 @@ Baseline: description.md. Upstream JobNavigator v3.1 заявляє наявні
 - Агрегувати IT-вакансії з 25+ німецьких job-бордів в єдиний dashboard, щоб Job Seeker бачив усі можливості в одному місці.
 - Генерувати адаптовані CV (німецькою та англійською) із супровідними листами, щоб Job Seeker подавав заявки з документами, які відповідають конкретній вакансії.
 - Забезпечити людське схвалення перед кожною подачею заявки, щоб жодна заявка не пішла без перевірки.
+  - **Замінено 2026-12-23 для Employer Form:** в Unattended Mode система відправляє Application без Approval у межах Send Limits. Правила — [automatic-application](../automatic-application/spec.md) §1, AC-12–AC-14, AC-25.
 
 ## 3. Non-goals
 
 - **Багатокористувацька підтримка** — система для одного Job Seeker. Немає автентифікації, облікових записів або ізоляції даних. Причина: це персональний інструмент.
+  - **Замінено 2026-12-23:** інсталяція може мати кілька акаунтів, дані кожного акаунту ізольовані ([automatic-application](../automatic-application/spec.md) AC-22).
 - **Автоматична подача заявок** — кожна заявка проходить через ручну перевірку та ручне відправлення. Причина: помилка у заявці може зіпсувати репутацію.
+  - **Замінено 2026-12-23 для Employer Form:** система може відправити Application після Approval або в Unattended Mode ([automatic-application](../automatic-application/spec.md) §1). Для LinkedIn, Indeed і StepStone правило чинне.
 - **Побудова нової платформи з нуля** — ми робимо форк та розширюємо JobNavigator v3.1. Причина: upstream вже має базову інфраструктуру.
 - **Мобільний або хмарний деплоймент** — система працює локально на macOS через Docker Compose. Причина: персональні дані залишаються на машині.
 - **Browser Autofill у MVP** — Chrome-розширення для заповнення форм (US-06) не входить до MVP. Причина: потребує окремого релізного циклу та Chrome Web Store review.
@@ -170,7 +173,7 @@ Application має такі статуси: Draft → Documents Ready → Approv
 | Latency p95 — генерація CV | ≤ 60 s (хмарний AI) / ≤ 120 s (локальний AI) | Час від запиту до готового документа |
 | Latency p95 — AI-скоринг одної вакансії | ≤ 10 s (хмарний) / ≤ 30 s (локальний) | Час обробки в черзі скорингу |
 | Deduplication accuracy | ≥ 90% дублікатів розпізнано | Ручна перевірка вибірки з 100 вакансій |
-| Factual accuracy — Tailored CV | 100% фактів мають джерело в Master CV | Автоматична звірка + людська перевірка при Approval |
+| Factual accuracy — Tailored CV | 100% фактів мають джерело в Master CV; для Application також у Verified Answer (замінено 2026-12-23, [automatic-application](../automatic-application/spec.md) AC-02) | Автоматична звірка + людська перевірка при Approval |
 | Adapter uptime | ≥ 95% адаптерів працюють без помилок протягом тижня. Якщо адаптер падає нижче 95%, система показує попередження у Source Registry | Health check dashboard |
 | Cloud AI budget | ≤ $50 / місяць | Моніторинг витрат API providers |
 

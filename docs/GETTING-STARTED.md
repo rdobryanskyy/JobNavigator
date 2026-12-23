@@ -127,6 +127,31 @@ The posting preview is an iframe. Sites that refuse framing stay blank unless th
 
 Saved jobs appear in **Applications** with stages (applied, screening, interview, offer, …). Move them along the stepper, add notes and interviews, and read the status history. Stats builds the funnel and Sankey from these transitions. Every stage change has an undo.
 
+### Auto Apply: applications that the system prepares
+
+**Auto Apply** prepares an application for the employer's own form: the CV, the cover letter, the answers and the consents. You examine it and approve it with one click. Read `LEGAL_DISCLAIMER.md` first.
+
+> **Do not expect automatic sending yet.** No recruitment system is on the list of supported systems, because their terms of use are not confirmed. The system prepares the documents and the answers. You then open the form and submit it yourself.
+
+Do these steps one time:
+
+1. **Use a local model.** Auto Apply sends personal data only to Ollama or LM Studio. Without one of them, the preparation waits.
+2. **Set a PIN** under **Settings › Accounts**. Approval, the Blocklist, the Verified Answers and the sent copies need it. One correct PIN opens these actions for 15 minutes in this browser. **Stop all** needs no PIN.
+3. **Confirm your Master CV** under **Auto Apply › Apply settings › Trusted sources**. The system uses only the facts of this CV and of your Verified Answers. Each change of the CV removes the confirmation, and you must confirm it again.
+4. **Enter your current employer** in the **Blocklist**, with its related companies. You can also confirm that you have none.
+5. **Start the `submitter` container.** It reads the forms and sends the approved applications. It has no `.env` and no open port. A release image can be older than this function. Then build the image from your source code:
+
+```bash
+docker compose up --build -d
+docker compose ps submitter
+```
+
+To prepare an application, open a job in **Jobs** and press **Prepare application**. For a job from a job board, paste the link of the employer's form and enter the name of the employer.
+
+**Unattended Mode** sends without your review of each application. It stays off until you have 20 confirmed applications with your approval, and until the terms of a recruitment system are confirmed. It uses only the career pages that you confirmed under **Companies**.
+
+If you delete the copies of an application, old database backups can still have them. The files `pre_upgrade_*` in `backups/` have no limit, thus delete the old ones yourself.
+
 ## 7. The Chrome extension ("The Navigator")
 
 Install: `chrome://extensions` › Developer mode › **Load unpacked** › the `extension/` folder of the repo. Open the popup, go to its settings and enter the server URL (`http://localhost`) and the dashboard API key from step 0.

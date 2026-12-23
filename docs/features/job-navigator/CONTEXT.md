@@ -21,7 +21,7 @@
 | Tailored CV | Копія Master CV, адаптована AI для конкретної вакансії. Зберігає джерело кожного факту. |
 | Cover Letter | Супровідний лист (Anschreiben), згенерований AI для конкретної вакансії. |
 | Application | Пакет документів (Tailored CV + Cover Letter + відповіді на питання), підготовлений для однієї вакансії. |
-| Approval | Людська перевірка Application перед подачею. Автоматичне відправлення вимкнене. |
+| Approval | Людська перевірка Application перед подачею. Автоматичне відправлення вимкнене. **Замінено 2026-12-23 для Employer Form:** визначення дає [CONTEXT automatic-application](../automatic-application/CONTEXT.md). |
 | Content Hash | SHA-хеш тексту вакансії для визначення дублікатів та відстеження змін. |
 | AI Provider | Сервіс для обробки тексту: хмарний (Claude, ChatGPT, Gemini) або локальний (LM Studio, Ollama). |
 | Browser Autofill | Chrome-розширення, яке заповнює форми на зовнішніх job-board сайтах даними зі схваленої Application. Не є частиною MVP. |
