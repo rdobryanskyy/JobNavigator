@@ -55,16 +55,18 @@ class FormServer:
 
     on_post: "confirm", "reject" (field error), "error_500", "error_page" (no marked field),
     "drop" (no answer), "redirect_307" or "redirect_303" (to `redirect_to`).
+    on_get: replies (status, location) for the first requests of the form.
     """
 
     def __init__(self, *, action="", extra="", description="", page=None, on_post="confirm",
                  redirect_to="", delay=0.0, fixtures=FIXTURES, form_path=FORM_PATH,
-                 form_file="form.html", confirmation_file="confirmation.html"):
+                 form_file="form.html", confirmation_file="confirmation.html",
+                 on_get=()):
         self.fixtures, self.form_path = fixtures, form_path
         self.form_file, self.confirmation_file = form_file, confirmation_file
         self.on_post, self.redirect_to, self.delay = on_post, redirect_to, delay
         self.action, self.extra, self.description = action or form_path, extra, description
-        self.page = page
+        self.page, self.on_get = page, list(on_get)
         self.requests = []  # (method, path with query, content type, body)
         self._httpd = _Server(("127.0.0.1", 0), self._handler())
         threading.Thread(target=self._httpd.serve_forever, args=(0.05,), daemon=True).start()
@@ -125,7 +127,10 @@ class FormServer:
             def do_GET(self):
                 self._record()
                 path = urlsplit(self.path).path
-                if path == site.form_path:
+                if path == site.form_path and site.on_get:
+                    status, location = site.on_get.pop(0)
+                    self._send(status, location=location)
+                elif path in (site.form_path, "/moved"):
                     self._send(200, site._form())
                 elif path in (f"{site.form_path}/confirmation", "/collect"):
                     self._send(200, read_page(site.confirmation_file, site.fixtures))

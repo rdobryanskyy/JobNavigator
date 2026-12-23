@@ -7,13 +7,13 @@ and codes only.
 import asyncio
 import logging
 import signal
-import socket
 import sys
 from datetime import timedelta
 
 from sqlalchemy import select, text, update
 
 from backend.accounts.context import unscoped, use_account
+from backend.apply import submit_run
 from backend.apply.adapters import get_adapter as registry_adapter
 from backend.apply.adapters.base import AdapterError
 from backend.models import db as models
@@ -73,6 +73,12 @@ class AdvisoryLock:
             self._conn.close()
             self._conn = None
 
+    def execute(self, statement):
+        """A committed write on the connection of the lock, thus never without the lock."""
+        result = self._conn.execute(statement)
+        self._conn.commit()
+        return result
+
     def _discard(self) -> None:
         self._conn.invalidate()
         self._conn.close()
@@ -81,16 +87,23 @@ class AdvisoryLock:
 
 class Worker:
     def __init__(self, lock, *, clock=models.utcnow, sleep=asyncio.sleep,
-                 get_adapter=registry_adapter, job_timeout: float = JOB_TIMEOUT_SECONDS):
+                 get_adapter=registry_adapter, job_timeout: float = JOB_TIMEOUT_SECONDS,
+                 read_vacancy=None):
         self._lock = lock
         self._clock = clock
         self._sleep = sleep
         self._get_adapter = get_adapter
         self._job_timeout = job_timeout
         self._beat_at = None
+        self._can_send = read_vacancy is not None
+        self._sender = submit_run.Sender(
+            lock, clock=clock, get_adapter=get_adapter, read_vacancy=read_vacancy,
+            job_timeout=job_timeout, supervise=self._supervise)
 
     async def run(self, stop: asyncio.Event) -> bool:
         """Work until `stop` is set (True) or the lock is lost (False)."""
+        if not self._can_send:
+            logger.warning("no source of the vacancy text: the worker sends no Submission")
         locked = False
         try:
             while not stop.is_set():
@@ -115,7 +128,9 @@ class Worker:
         if request:
             with use_account(request.account_id):
                 await self._read_form(request.id, stop)
-        # T23 and T24: send one queued Submission here. Check the lock first.
+            return
+        await self._sender.run_next(stop)
+        # T24: select the Unattended Submissions here.
 
     def _beat(self) -> None:
         now = self._clock()
@@ -144,8 +159,7 @@ class Worker:
                 await assert_public_http_url_async(url)
                 return await self._get_adapter(ats).read_form(url), None
         except UnsafeURLError as error:
-            no_dns = isinstance(error.__cause__, socket.gaierror)   # it can work the next time
-            return None, "technical_failure" if no_dns else "channel_unsupported"
+            return None, submit_run.url_reason(error)
         except AdapterError as error:
             return None, error.reason_code
         except Exception as error:
