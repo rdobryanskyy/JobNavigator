@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import api from '../api'
+import { confirmApplyCompany, errorCode, listApplyCompanies } from '../applyApi'
+import { useCommand } from '../components/apply/BlocklistSettings'
+import { usePinUnlock } from '../components/apply/PinUnlock'
 import { track } from '../telemetry'
 import { useToasts, ToastStack } from '../Toast'
 // shared dialog also serves résumé and cover-letter deletes, so it lives in its own file.
@@ -147,6 +150,50 @@ const ResumeChips = ({ resumes, personaPopulated, selected, toggle }) => (
   </div>
 )
 
+// ── trusted sources ──────────────────────────────────────────────────────────
+// The confirmation of each company as a source (AC-36), from all pages of the list.
+// `content` is the saved names and links: a change of them loads the state again.
+function useSourceConfirmations(content) {
+  const [sources, setSources] = useState({})
+  const { guard, pinDialog } = usePinUnlock()
+  const { run, error, setError } = useCommand(guard)
+  const latest = useRef(0)
+  const load = async () => {
+    const mine = ++latest.current
+    try {
+      const rows = []
+      let after
+      do {
+        const page = await listApplyCompanies(after)
+        rows.push(...page.items)
+        after = page.next_cursor
+      } while (after)
+      if (mine === latest.current) setSources(Object.fromEntries(rows.map((r) => [r.company_id, r])))
+    } catch {
+      if (mine === latest.current) setError('The confirmation state of the sources did not load.')
+    }
+  }
+  useEffect(() => { if (content !== '[]') load() }, [content])
+  // the confirmation sends the hash of the content that is on the screen
+  const confirm = (source) => run(
+    () => confirmApplyCompany(source.company_id, source.content_hash),
+    (view) => setSources((all) => ({ ...all, [view.company_id]: view })),
+    (failure) => (errorCode(failure) === 'apply.content_changed' ? load() : undefined),
+  )
+  return { sources, confirm, error, pinDialog }
+}
+
+function SourceCell({ source, onConfirm }) {
+  return (
+    <span style={{ flex: '0 0 176px', display: 'flex', alignItems: 'center', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+      {source && <Tag tone={source.confirmed ? 'good' : 'warn'} title={`The confirmation covers the name and these links: ${source.scrape_urls.join(', ') || 'none'}`}>{source.confirmed ? 'Confirmed' : 'Not confirmed'}</Tag>}
+      {source && !source.confirmed && (
+        <Button as="button" variant="secondary" size="sm" ariaLabel={`Confirm ${source.name} as a source`} onClick={() => onConfirm(source)}>Confirm</Button>
+      )}
+    </span>
+  )
+}
+
 // ── main screen ──────────────────────────────────────────────────────────────
 export default function Companies() {
   const [companies, setCompanies] = useState([])
@@ -175,6 +222,8 @@ export default function Companies() {
   const navigate = useNavigate()
   const mounted = useRef(true)
   useEffect(() => () => { mounted.current = false }, [])
+  const { sources, confirm: confirmSource, error: sourceError, pinDialog } = useSourceConfirmations(
+    JSON.stringify(companies.map((c) => [c.id, c.name, c.scrape_urls])))
 
   // only company_scrape runs belong on this screen; /monitor/active also carries scoring/search runs
   // keyed by job/search id. Prefer company_id when present; scope_key is the fallback for older runs.
@@ -385,12 +434,12 @@ export default function Companies() {
       wait_for_selector: c.wait_for_selector || '', max_pages: c.max_pages ?? 5,
       h1b_slug: c.h1b_slug || '', active: c.active,
   })
-  // 1130 is the width at which every column fits; each lower threshold is that minus columns
+  // 1306 is the width at which every column fits; each lower threshold is that minus columns
   // already dropped. Below the last, Health also gives up 40px of its minimum, keeping ~50px slack at 1024.
-  const showResumes = tblW >= 1130
-  const showAts = tblW >= 998
-  const showFit = tblW >= 890
-  const showApps = tblW >= 842
+  const showResumes = tblW >= 1306
+  const showAts = tblW >= 1174
+  const showFit = tblW >= 1066
+  const showApps = tblW >= 1018
   const healthMin = showApps ? 210 : 170
 
   const drawerRef = useRef(null)
@@ -479,10 +528,12 @@ export default function Companies() {
 
       {/* rows (column header lives inside the scroll container so its width
           tracks the rows' — otherwise the body scrollbar shifts every column) */}
+      {sourceError && <div role="alert" style={{ padding: '8px 30px' }}><Helper>{sourceError}</Helper></div>}
       <div ref={tableRef} className="v2-scroll" style={{ flex: 1, overflow: 'auto', minHeight: 0 }}>
         <TableHead height={30} pad="0 30px 0 24px" style={{ position: 'sticky', top: 0, zIndex: 3 }}>
           <span style={{ flex: 1, minWidth: 118 }}>Company</span>
           <span style={{ flex: '0 0 62px' }}>Tier</span>
+          <span style={{ flex: '0 0 176px' }} title="Unattended Mode takes vacancies only from a confirmed company">Source</span>
           <span style={{ flex: 1.9, minWidth: healthMin }}>Health</span>
           {showResumes && <span style={{ flex: '0 0 198px' }} title="Which résumés new jobs from this company are scored against">Résumés</span>}
           {showAts && <span style={{ flex: '0 0 108px' }} title="ATS detected from the career URLs">ATS</span>}
@@ -512,6 +563,8 @@ export default function Companies() {
               <span style={{ flex: '0 0 62px' }}>
                 <Tag tone="none" className={tierSlug(tierKey(c))}>{tierLabel(c.tier)}</Tag>
               </span>
+              {/* trusted source */}
+              <SourceCell source={sources[c.id]} onConfirm={confirmSource} />
               {/* health */}
               <span style={{ flex: 1.9, minWidth: healthMin, display: 'flex', alignItems: 'center', gap: 7, paddingRight: 10 }}>
                 <Dot style={{ background: h.dot }} />
@@ -589,6 +642,8 @@ export default function Companies() {
           </div>
         )}
       </div>
+
+      {pinDialog}
 
       {/* drawer.company is a snapshot from openDrawer and goes stale on any refetch (Save, status
           pill, bulk, /monitor poll); re-read the row by id each render, keep only `draft` in state. */}

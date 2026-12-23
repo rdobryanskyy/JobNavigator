@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import api, { accountChanged, writeHeaders } from '../api'
 import { useFlushBeforeSwitch } from '../accounts'
 import { useToasts, ToastStack } from '../Toast'
@@ -430,6 +431,9 @@ export default function Persona() {
                 </div>
               )}
             </div>
+            <Helper>
+              Auto Apply uses your <Link to="/apply/settings">Verified Answers</Link>.
+            </Helper>
           </div>
         </div>
       </div>
