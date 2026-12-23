@@ -257,11 +257,12 @@ def cancel_submission(db, submission_id, *, reason_code="removed_from_queue",
     return get_submission(db, submission_id)
 
 
-def cancel_queued(db, submission_ids, *, reason_code, now=None) -> list:
+def cancel_queued(db, submission_ids, *, reason_code, now=None, commit=True) -> list:
     """Cancel the queued ones of these Submissions. A running Submission finishes.
 
     Returns the ids of the cancelled ones. All changes are one transaction, together with the
     changes that the caller has in the session, for example a removed answer.
+    With `commit=False` the caller commits.
     """
     _check_code(reason_code, REASON_CODES)
     db.flush()
@@ -272,8 +273,11 @@ def cancel_queued(db, submission_ids, *, reason_code, now=None) -> list:
     for submission in rows:
         _change(db, submission, "cancelled", reason_code, None, now)
     cancelled = [submission.id for submission in rows]
-    db.commit()
-    logger.info("submissions cancelled: %s", cancelled)
+    if commit:
+        db.commit()
+        logger.info("submissions cancelled: %s", cancelled)
+    else:
+        db.flush()
     return cancelled
 
 

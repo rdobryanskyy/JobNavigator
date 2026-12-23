@@ -162,7 +162,7 @@ def _same_answer(db, kind, country, phrasing):
     return rows[0] if rows else None
 
 
-def create_answer(db, *, kind, value, country=None, phrasing=None, lang=None):
+def create_answer(db, *, kind, value, country=None, phrasing=None, lang=None, row_id=None):
     """AnswerExists: the account has this answer already, or the wording leads to an answer."""
     if phrasing is not None and not normalize_text(phrasing):
         raise ValueError("The phrasing has no words")
@@ -172,7 +172,7 @@ def create_answer(db, *, kind, value, country=None, phrasing=None, lang=None):
     if existing:
         raise AnswerExists(existing.id)
     row, created = _insert(
-        db, VerifiedAnswer(id=uuid.uuid4(), kind=kind, country=country, value=value),
+        db, VerifiedAnswer(id=row_id or uuid.uuid4(), kind=kind, country=country, value=value),
         lambda: _answers_of(db, kind, country).first())
     if not created:
         raise AnswerExists(row.id)

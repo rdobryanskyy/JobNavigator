@@ -4,6 +4,7 @@ A fact edit changes the text also in the Tailored CV, the Cover Letter or the an
 stands. After each edit, code makes all facts again from the full texts. The text that the Job
 Seeker types as an open answer is the answer itself, thus it has no new facts. The edit and its
 new copy are one save, so the old copy is not approvable and an error saves nothing.
+A decision about an answer or a fact (draft_decisions.py) saves its copy in the same way.
 Do not log questions, answers or facts here.
 """
 import logging
@@ -147,8 +148,8 @@ def _documents_of(db, package) -> tuple:
     return resume, letter
 
 
-def _result(db, package, resume, letter, edits: Edits) -> dict | None:
-    """The new values of the package and the documents. None: the edit changes nothing."""
+def _result(db, package, resume, letter, edits: Edits) -> dict:
+    """The values of the package and the documents after the edit."""
     cv_data = resume.json_data if resume else None
     letter_data = letter.json_data if letter else None
     answers = _edit_answers(package.answers, edits.open_answers)
@@ -168,14 +169,9 @@ def _result(db, package, resume, letter, edits: Edits) -> dict | None:
     answers = [_with_value(a, typed[a["question_id"]], "fact_edits")
                if a["question_id"] in typed else a for a in answers]
     stated = _stated(package, places, edits.fact_edits, long_sources)
-    result = _checked(db, package, answers, consents, new_cv, new_letter,
-                      lambda checked: fact_places.facts_of(
-                          new_cv, new_letter, checked, master, confirmed, stated))
-    before = (package.answers, package.consents, cv_data, letter_data,
-              _without_ids(package.facts))
-    after = (*(result[name] for name in ("answers", "consents", "cv", "letter")),
-             _without_ids(result["facts"]))
-    return None if after == before else result
+    return _checked(db, package, answers, consents, new_cv, new_letter,
+                    lambda checked: fact_places.facts_of(
+                        new_cv, new_letter, checked, master, confirmed, stated))
 
 
 def _checked(db, package, answers, consents, cv, letter, make_facts) -> dict:
@@ -193,15 +189,49 @@ def _checked(db, package, answers, consents, cv, letter, make_facts) -> dict:
             "cv": cv, "letter": letter}
 
 
-def _apply(db, package_id, edits: Edits) -> tuple:
-    """(package, new values or None) with the edit in the open transaction."""
+def _draft(answers, consents, facts, cv, letter) -> tuple:
+    """What a copy shows. A change of this gives a new copy."""
+    return answers, consents, _without_ids(facts), cv, letter
+
+
+def _start_transaction(db, package_id) -> None:
+    """A write that changes nothing. Without it, SQLite commits a savepoint of `change`."""
+    db.query(ApplicationPackage).filter(ApplicationPackage.id == package_id).update(
+        {ApplicationPackage.updated_at: ApplicationPackage.updated_at}, synchronize_session=False)
+
+
+def _keep_draft(package, facts: list, result: dict) -> None:
+    """The same draft with its fact ids, as the copy has it. Its state can be a new one.
+
+    A decision can change the stored answer only, for example "yes" to "Yes".
+    """
+    ids = {fact["fact_id"] for fact in facts}
+    lost = [item for item in package.open_items if item["ref_id"] in ids]
+    others = [item for item in result["open_items"] if item["kind"] != "fact_without_source"]
+    package.answers, package.consents, package.facts = result["answers"], result["consents"], facts
+    package.open_items = others + lost
+    package.status = result["status"]
+    repo._set_reason(package, result["reason_code"], result["reason_detail"])
+
+
+def _apply(db, package_id, change) -> tuple:
+    """(package, new values or None) with the change in the open transaction.
+
+    `change(db, package)` saves a decision, if there is one, and gives the `Edits`.
+    """
     repo_settings._lock_account(db)   # as for an Approval: it cannot take the package now
     package = repo._require(db, ApplicationPackage, package_id, lock=True)
     if package.status not in _EDITABLE:
         raise NotEditable(package.status)
+    _start_transaction(db, package_id)
     resume, letter = _documents_of(db, package)
-    result = _result(db, package, resume, letter, edits)
-    if result is None:
+    facts = package.facts
+    before = _draft(package.answers, package.consents, facts,
+                    resume.json_data if resume else None, letter.json_data if letter else None)
+    result = _result(db, package, resume, letter, change(db, package))
+    if before == _draft(*(result[name] for name in ("answers", "consents", "facts", "cv",
+                                                     "letter"))):
+        _keep_draft(package, facts, result)
         return package, None
     for name in ("answers", "consents", "facts", "open_items", "status"):
         setattr(package, name, result[name])
@@ -216,9 +246,17 @@ def _apply(db, package_id, edits: Edits) -> tuple:
 
 # ── Save with the new copy ───────────────────────────────────────────────────
 
-def _try(db, package_id, edits: Edits) -> tuple | None:
-    """(values, fields of the copy, its pages) of the edit. Only an edit without a copy is saved."""
-    package, result = _apply(db, package_id, edits)
+def _comparable(result: dict | None) -> dict | None:
+    """Without the suggested answers: their times differ between two runs of a decision."""
+    if result is None:
+        return None
+    items = [(item["kind"], item["ref_id"]) for item in result["open_items"]]
+    return {**result, "open_items": items}
+
+
+def _try(db, package_id, change) -> tuple | None:
+    """(values, fields of the copy, its pages). Only a change without a copy is saved."""
+    package, result = _apply(db, package_id, change)
     last = (db.query(PackageSnapshot.job_text, PackageSnapshot.form_text)
             .filter(PackageSnapshot.package_id == package_id)
             .order_by(PackageSnapshot.version.desc()).first())
@@ -231,14 +269,14 @@ def _try(db, package_id, edits: Edits) -> tuple | None:
     return result, inputs, pages, {"job_text": last.job_text, "form_text": last.form_text}
 
 
-def _save(db, package_id, edits: Edits, expected: dict, inputs: dict, content: dict) -> None:
-    """The edit and its copy in one transaction, if nothing changed during the render."""
+def _save(db, package_id, change, expected: dict, inputs: dict, content: dict) -> None:
+    """The change and its copy in one transaction, if nothing changed during the render."""
     for attempt in range(_SAVE_ATTEMPTS):
         try:
-            package, result = _apply(db, package_id, edits)
+            package, result = _apply(db, package_id, change)
         except UnknownItem:
             result = None
-        if result != expected:
+        if _comparable(result) != _comparable(expected):
             db.rollback()
             package = repo._require(db, ApplicationPackage, package_id)
             raise NotEditable(package.status)
@@ -251,14 +289,13 @@ def _save(db, package_id, edits: Edits, expected: dict, inputs: dict, content: d
                 raise
 
 
-async def update_draft(db, package_id, edits: Edits) -> None:
-    """Save the edit and its new copy together. An error saves nothing.
+async def save_with_copy(db, package_id, change) -> None:
+    """Save the change (see `_apply`) and its new copy together. An error saves nothing.
 
-    repo.NotFound, repo.InvalidState, NotEditable, UnknownItem, VerifiedAnswerRequired,
-    CopyFailed.
+    repo.NotFound, repo.InvalidState, NotEditable, CopyFailed, and the errors of `change`.
     """
     try:
-        prepared = _try(db, package_id, edits)
+        prepared = _try(db, package_id, change)
         if prepared is None:
             return
         expected, inputs, pages, texts = prepared
@@ -267,8 +304,13 @@ async def update_draft(db, package_id, edits: Edits) -> None:
         except Exception as error:   # no browser, for example
             logger.warning("package %s: no copy, %s", package_id, type(error).__name__)
             raise CopyFailed from error
-        _save(db, package_id, edits, expected, inputs, snapshots._content(inputs, pdfs, **texts))
+        _save(db, package_id, change, expected, inputs, snapshots._content(inputs, pdfs, **texts))
     except Exception:
         db.rollback()
         raise
+
+
+async def update_draft(db, package_id, edits: Edits) -> None:
+    """The edit of the draft. Also UnknownItem and VerifiedAnswerRequired."""
+    await save_with_copy(db, package_id, lambda _db, _package: edits)
     logger.info("package %s: draft edited", package_id)

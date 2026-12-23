@@ -1,6 +1,7 @@
 """Find, confirm, change and remove a Verified Answer (SAD §6 Flow 4).
 
 `resolve_question` saves nothing. Each other function commits one transaction.
+With `commit=False` the caller commits, and `new_id` is the id of an answer that the call makes.
 None: the account has no such answer. Do not log answers here.
 """
 from contextlib import contextmanager
@@ -242,12 +243,13 @@ def _transaction(db):
         raise
 
 
-def _commit(db, answer, packages=(), submission_ids=(), answer_id=None) -> AnswerChange:
+def _commit(db, answer, packages=(), submission_ids=(), answer_id=None, *,
+            commit=True) -> AnswerChange:
     """One commit for the answer, the packages and the queue."""
     view = _view(db, answer) if packages and answer is not None else None
     for package in packages:
         _ask_again(package, answer_id, view)
-    cancelled = repo.cancel_queued(db, submission_ids, reason_code=_REMOVED)
+    cancelled = repo.cancel_queued(db, submission_ids, reason_code=_REMOVED, commit=commit)
     return AnswerChange(answer, cancelled)
 
 
@@ -276,7 +278,8 @@ def _check_country(country, answer_country) -> None:
         raise CountryMismatch("The answer is for another country than the question")
 
 
-def answer_question(db, question: FormQuestion, *, kind, value, country=None) -> AnswerChange:
+def answer_question(db, question: FormQuestion, *, kind, value, country=None, commit=True,
+                    new_id=None) -> AnswerChange:
     """Save the answer of the Job Seeker with its country, date and wording."""
     if kind in _COUNTRY_KINDS and not country:
         raise ValueError("This kind of answer must have a country")
@@ -300,16 +303,16 @@ def answer_question(db, question: FormQuestion, *, kind, value, country=None) ->
             if keep:
                 _unlink_wording(db, text)
             row = repo_settings.create_answer(db, kind=kind, country=country, value=value,
-                                              phrasing=text if keep else None)
-            return _commit(db, row)
+                                              phrasing=text if keep else None, row_id=new_id)
+            return _commit(db, row, commit=commit)
         users = _set_value(db, row, value)
         if keep:
             _unlink_wording(db, text, row.id)
             repo_settings.add_phrasing(db, row.id, text)
-        return _commit(db, row, *users, answer_id=row.id)
+        return _commit(db, row, *users, answer_id=row.id, commit=commit)
 
 
-def confirm_answer(db, question: FormQuestion, answer_id) -> AnswerChange | None:
+def confirm_answer(db, question: FormQuestion, answer_id, *, commit=True) -> AnswerChange | None:
     """The one confirmation of a probable or an expired answer (AC-07)."""
     text = question["text"]
     with _transaction(db):
@@ -321,16 +324,16 @@ def confirm_answer(db, question: FormQuestion, answer_id) -> AnswerChange | None
         if normalize_text(text) and _fits(text, row):
             _unlink_wording(db, text, row.id)
             repo_settings.add_phrasing(db, row.id, text)
-        return _commit(db, row)
+        return _commit(db, row, commit=commit)
 
 
-def confirm_fact(db, text: str) -> AnswerChange:
+def confirm_fact(db, text: str, *, commit=True, new_id=None) -> AnswerChange:
     """A confirmed fact is a Verified Answer with the exact text (AC-02)."""
     with _transaction(db):
         same = [r for r in repo_settings.list_answers(db, kind="fact") if r.value == text]
         row = (repo_settings.update_answer(db, same[0].id, text) if same
-               else repo_settings.create_answer(db, kind="fact", value=text))
-        return _commit(db, row)
+               else repo_settings.create_answer(db, kind="fact", value=text, row_id=new_id))
+        return _commit(db, row, commit=commit)
 
 
 def change_answer(db, answer_id, value) -> AnswerChange | None:

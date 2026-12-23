@@ -35,6 +35,7 @@ from backend.api.routes_feedback import router as feedback_router
 from backend.api.routes_translator import router as translator_router
 from backend.api.routes_apply_unlock import router as apply_unlock_router
 from backend.api.routes_apply import router as apply_router
+from backend.api.routes_apply_decisions import router as apply_decisions_router
 from backend.api.routes_apply_sending import router as apply_sending_router
 from backend.api.routes_apply_settings import router as apply_settings_router
 from backend.scraper._shared.link_kinds import job_link
@@ -739,6 +740,7 @@ app.include_router(feedback_router, prefix="/api")
 app.include_router(translator_router, prefix="/api")
 app.include_router(apply_unlock_router, prefix="/api")
 app.include_router(apply_router, prefix="/api")
+app.include_router(apply_decisions_router, prefix="/api")
 app.include_router(apply_sending_router, prefix="/api")
 app.include_router(apply_settings_router, prefix="/api")
 

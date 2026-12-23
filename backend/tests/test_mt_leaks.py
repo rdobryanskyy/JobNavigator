@@ -87,6 +87,10 @@ PARAM_MODELS = {
     "entry_id": "blocklist_entry",
     "answer_id": "verified_answer",
     "package_id": "package",
+    "question_id": "question",
+    "fact_id": "fact",
+    "snapshot_id": "snapshot",
+    "document": "document",         # not an id: "cv" or "cover-letter"
 }
 PLURAL_PARAMS = {"job_ids": "job", "resume_ids": "resume", "company_ids": "company",
                  "search_ids": "search", "app_ids": "application",
@@ -156,7 +160,8 @@ def _ids():
     return {k: uuid.uuid4() for k in (
         "search", "company", "job", "job_new", "application", "interview", "resume", "tailored",
         "cover_letter", "tracer_link", "click", "tracer_link_cl", "click_cl", "activity", "llm", "job_run", "scrape_log",
-        "location", "blocklist_entry", "verified_answer", "package")}
+        "location", "blocklist_entry", "verified_answer", "package", "question", "fact",
+        "snapshot")}
 
 
 def _seed(db, account_id, ids, text, token, persona_id):
@@ -257,12 +262,14 @@ def _seed(db, account_id, ids, text, token, persona_id):
             m.CompanyConfirmation(blocklist_entry_id=entry_id, company_key=f"co {text}"),
         ])
         db.flush()
-        package_id, snapshot_id = ids["package"], uuid.uuid4()
+        package_id, snapshot_id = ids["package"], ids["snapshot"]
         db.add(m.ApplicationPackage(
             id=package_id, job_id=ids["job"], company_id=ids["company"], resume_id=ids["tailored"],
             cover_letter_id=ids["cover_letter"], application_id=ids["application"], company=co_name,
             company_key=f"co {text}", title=f"Title {text}", origin="manual",
-            form_url=f"https://{token}.example/{text}", answers=[{"value": text}]))
+            form_url=f"https://{token}.example/{text}",
+            answers=[{"question_id": str(ids["question"]), "text": text, "value": text}],
+            facts=[{"fact_id": str(ids["fact"]), "text": text}]))
         db.flush()
         db.add(m.PackageSnapshot(
             id=snapshot_id, package_id=package_id, version=1, sha256="0" * 64,
@@ -362,6 +369,8 @@ def _a_rows_touching_b(a_id, b_uuids):
 # ── Request building ─────────────────────────────────────────────────────────
 
 def _b_value(kind, b):
+    if kind == "document":
+        return "cv"
     return B_TOKEN if kind == "tracer_token" else (2 if kind == "persona" else str(b[kind]))
 
 
@@ -400,7 +409,7 @@ def _example(name, ann, path, b):
 def _id_fields(path, b):
     """Every id-ish field a dict body may read, pointing at B's rows."""
     body = {name: _b_value(kind, b) for name, kind in PARAM_MODELS.items()
-            if kind not in ("tracer_token", "persona")}
+            if kind not in ("tracer_token", "persona", "document")}
     body.update({name: [str(b[kind])] for name, kind in PLURAL_PARAMS.items()})
     res = _resource_of(path)
     if res:
