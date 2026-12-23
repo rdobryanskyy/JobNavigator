@@ -24,10 +24,10 @@ ANSWER_SCHEMA = {
                            "enum": ["heterosexual", "gay", "lesbian", "bisexual",
                                     "queer", "other", "decline"]},
     "decline_demographics": {"node": "demographics", "kind": "bool"},
-    # Work authorization (persona.work_auth)
-    "authorized_us": {"node": "work_auth", "kind": "bool"},
-    "requires_sponsorship_now": {"node": "work_auth", "kind": "bool"},
-    "requires_sponsorship_future": {"node": "work_auth", "kind": "bool"},
+    # Work authorization (persona.work_auth). "country": the answer is for this country only.
+    "authorized_us": {"node": "work_auth", "kind": "bool", "country": "US"},
+    "requires_sponsorship_now": {"node": "work_auth", "kind": "bool", "country": "US"},
+    "requires_sponsorship_future": {"node": "work_auth", "kind": "bool", "country": "US"},
     "over_18": {"node": "work_auth", "kind": "bool"},
     "work_auth_type": {"node": "work_auth", "kind": "enum",
                        "enum": ["citizen", "permanent_resident", "visa", "other"]},

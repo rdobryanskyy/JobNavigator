@@ -188,8 +188,13 @@
       matched.add(f);
       let val = answers[key];
       if (key === 'phone' && splitPhone && typeof answers.phone_national === 'string') val = answers.phone_national;
-      if (_isBlank(val)) { plan.push({ el: f.el, field: f, key, action: 'flag', reason: 'no-answer' }); return; }
       const spec = schema[key] || {};
+      // An answer for one country does not go to another country or to no country.
+      if (spec.country && !M.namesCountry(f.signature, spec.country)) {
+        plan.push({ el: f.el, field: f, key, action: 'flag', reason: 'other-country' });
+        return;
+      }
+      if (_isBlank(val)) { plan.push({ el: f.el, field: f, key, action: 'flag', reason: 'no-answer' }); return; }
       if (f.kind === 'text' || f.kind === 'textarea') {
         // Some forms render a yes/no or choice question as a plain text input
         // (e.g. "Are you over 18?"). Type the word rather than flagging: booleans
@@ -241,10 +246,10 @@
           else opt = M.matchOption(val, optionTexts, syn[key] || {});
           if (opt) return opt.index;
           // Fallback for free-text answers (country/city) with no enum synonyms:
-          // pick the option whose text contains the answer.
+          // pick the option whose text has the answer as whole words.
           if (typeof val === 'string') {
-            const nv = M.normalizeLabel(val);
-            if (nv) { const i = optionTexts.findIndex(t => M.normalizeLabel(t).includes(nv)); if (i >= 0) return i; }
+            opt = M.matchPhrases([val], optionTexts);
+            if (opt) return opt.index;
           }
           return null;
         };

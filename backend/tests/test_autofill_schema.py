@@ -1,3 +1,5 @@
+import pytest
+
 from backend.autofill_schema import ANSWER_SCHEMA, project_answers
 
 
@@ -40,3 +42,26 @@ def test_project_answers_no_decline_omits_unset_demographics():
     assert "veteran_status" not in out
     assert "age_range" not in out
     assert "sexual_orientation" not in out
+
+
+# The work permit keys hold an answer for the US only (AC-09, AC-32, ADR-0004).
+US_ONLY_KEYS = ("authorized_us", "requires_sponsorship_now", "requires_sponsorship_future")
+
+
+@pytest.mark.parametrize("key", US_ONLY_KEYS)
+def test_work_permit_field_declares_the_us(key):
+    # The extension gets the schema from /api/autofill/config. Without a country the answer
+    # also goes to a question about Germany, or to a question with no country.
+    assert ANSWER_SCHEMA[key].get("country") == "US"
+
+
+def test_no_other_field_is_limited_to_a_country():
+    limited = {key for key, spec in ANSWER_SCHEMA.items() if "country" in spec} - set(US_ONLY_KEYS)
+    assert limited == set()
+
+
+def test_project_answers_keeps_the_existing_us_answers():
+    work_auth = {"authorized_us": True, "requires_sponsorship_now": False,
+                 "requires_sponsorship_future": False}
+    out = project_answers({"work_auth": work_auth})
+    assert {key: out[key] for key in US_ONLY_KEYS} == work_auth
