@@ -6,6 +6,7 @@ import { Button, Card, CopyGlyph, Helper, Link, Notice, SectionHead } from '../.
 import { reasonLabel } from './ApplyList'
 import { LINE, useCommand } from './BlocklistSettings'
 import { ApplicationDocuments } from './DocumentButtons'
+import { answerText } from './QuestionList'
 
 // Only a web address becomes a link: the value comes from outside.
 export function FormLink({ url }) {
@@ -27,7 +28,7 @@ function Answer({ question }) {
     <li style={{ ...LINE, padding: '4px 0' }}>
       <span style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <Helper>{question.text}</Helper>
-        <span style={{ whiteSpace: 'pre-wrap' }}>{question.value || 'No answer'}</span>
+        <span style={{ whiteSpace: 'pre-wrap' }}>{answerText(question)}</span>
       </span>
       {question.value && (
         <Button variant="secondary" size="sm" onClick={copy} ariaLabel={`Copy the answer: ${question.text}`}>

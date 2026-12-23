@@ -10,6 +10,7 @@ import { day, LINE, useCommand } from './BlocklistSettings'
 import DeleteCopies from './DeleteCopies'
 import DocumentButtons from './DocumentButtons'
 import { FormLink } from './HandoffPanel'
+import { answerText } from './QuestionList'
 import { stateLabel } from './SubmissionQueue'
 
 const ACTIVE = ['queued', 'running', 'clicking']
@@ -89,7 +90,7 @@ function Copy({ content, guard }) {
       <FormLink url={content.form_url} />
       {content.snapshot && <DocumentButtons snapshot={content.snapshot} guard={guard} />}
       <Items title="Answers" items={content.questions} keyOf={(q) => q.question_id}>
-        {(q) => <><Helper>{q.text}</Helper> <div>{q.value || 'No answer'}</div></>}
+        {(q) => <><Helper>{q.text}</Helper> <div>{answerText(q)}</div></>}
       </Items>
       <Items title="Consents" items={content.consents} keyOf={(c) => c.consent_id}>
         {(c) => <>{c.text} <Helper>{c.accepted ? '· Accepted' : '· Not accepted'}</Helper></>}

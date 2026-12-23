@@ -7,6 +7,9 @@ import { LINE } from './BlocklistSettings'
 
 // The PDF of the copy answers these questions
 const UPLOADS = ['resume', 'cv', 'cover_letter']
+const isUpload = (question) => UPLOADS.includes(question.question_id)
+const UPLOAD_TEXT = 'The stored PDF answers this question.'
+export const answerText = (question) => (isUpload(question) ? UPLOAD_TEXT : question.value || 'No answer')
 const NEEDS_COUNTRY = ['work_permit', 'work_permit_type', 'visa_sponsorship_now', 'visa_sponsorship_future']
 const SOURCE = {
   master_cv: 'From the Master CV',
@@ -81,12 +84,11 @@ export default function QuestionList({ review, editable }) {
   const { questions, open_items: items } = review.data
   return questions.map((question) => {
     const id = question.question_id
-    if (UPLOADS.includes(id) || !editable) {
+    if (isUpload(question) || !editable) {
       return (
         <div key={id} role="group" aria-label={question.text} style={GROUP}>
           <span>{question.text}</span>
-          <Helper>{UPLOADS.includes(id) ? 'The stored PDF answers this question.'
-            : [question.value || 'No answer', SOURCE[question.source]].filter(Boolean).join(' · ')}</Helper>
+          <Helper>{[answerText(question), SOURCE[question.source]].filter(Boolean).join(' · ')}</Helper>
         </div>
       )
     }

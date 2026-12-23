@@ -102,6 +102,11 @@ function Detail({ opened, refreshKey, guard, onClose, onChanged, onReviewChanged
   const { key, application, handoff, submissionId } = opened
   return (
     <div style={{ flex: '3 1 0', minHeight: 0, overflowY: 'auto' }}>
+      {handoff && (
+        <div style={{ padding: '12px 20px 0' }}>
+          <HandoffPanel key={`handoff-${key}`} application={handoff} guard={guard} onSent={onSent} />
+        </div>
+      )}
       {application && (
         <ApplicationReview key={key} application={application} guard={guard}
           onChanged={onReviewChanged} onClose={onClose} />
@@ -110,7 +115,6 @@ function Detail({ opened, refreshKey, guard, onClose, onChanged, onReviewChanged
         {!application && (
           <Button variant="secondary" size="sm" onClick={onClose} style={{ alignSelf: 'flex-end' }}>Close</Button>
         )}
-        {handoff && <HandoffPanel key={`handoff-${key}`} application={handoff} guard={guard} onSent={onSent} />}
         {submissionId && (
           <SubmissionRecord key={`record-${key}-${submissionId}`} submissionId={submissionId} refreshKey={refreshKey}
             guard={guard} onChanged={onChanged} />

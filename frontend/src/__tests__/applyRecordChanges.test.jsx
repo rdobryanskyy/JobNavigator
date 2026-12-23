@@ -5,7 +5,7 @@ import { appId, ok, refused, deferred, settle } from './applyHarness'
 import {
   APPLICATION, COPIES, MANUAL, RESUME, SENDING, sub, queued, sending, stopped, ago, application, open, fakeClock, tick,
   bar, resumePart, recordPart, handoff, button, maybeButton, press, openRecord,
-  openApplication, confirmDialog, alerts, subPath,
+  openApplication, confirmDialog, alerts, subPath, subId, content,
 } from './applySendingHarness'
 
 beforeEach(fakeClock)
@@ -182,5 +182,30 @@ describe('The sending state is true', () => {
     await settle()
     expect(bar().textContent).not.toMatch(/does not respond/i)
     expect(s.calls('GET', SENDING).length).toBeGreaterThan(1)
+  })
+})
+
+// Found on the real screen by tests/e2e/case_apply.py
+describe('Uploads and the place of the Handoff', () => {
+  const upload = { question_id: 'resume', text: 'Resume/CV', required: true, options: [], kind: null, country: null, value: null, source: null, verified_answer_id: null }
+
+  it('does not say "No answer" for a document in the record', async () => {
+    await open({ subs: [sub(1)], records: { [subId(1)]: { content: content({ questions: [upload] }) } } })
+    await openRecord()
+    expect(recordPart().textContent).toMatch(/resume\/cv.*stored pdf/i)
+    expect(recordPart().textContent).not.toMatch(/no answer/i)
+  })
+
+  it('does not say "No answer" for a document in the Handoff', async () => {
+    await open({ application: early({ questions: [upload] }) })
+    await openApplication()
+    expect(handoff().textContent).not.toMatch(/no answer/i)
+  })
+
+  it('shows the Handoff before the review', async () => {
+    await open({ application: early() })
+    await openApplication()
+    const review = screen.getByRole('region', { name: /application review/i })
+    expect(handoff().compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
