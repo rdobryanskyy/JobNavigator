@@ -8,7 +8,7 @@ import { Button, Card, Helper, Input, Label } from '../../ui'
 
 const APPLICATIONS = '/apply/applications'
 const IMPORTS = ['manual', 'extension']
-const CAN_PREPARE_AGAIN = ['needs_input', 'ready', 'handoff', 'withdrawn']
+export const CAN_PREPARE_AGAIN = ['needs_input', 'ready', 'handoff', 'withdrawn']
 
 const hasOwnForm = (job) => job.source === 'direct' || (IMPORTS.includes(job.source) && job.link_kind === 'direct')
 
@@ -28,8 +28,8 @@ const newKey = () => crypto.randomUUID?.() || '10000000-1000-4000-8000-100000000
   (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16))
 
 // One request at a time. The same request keeps its Idempotency-Key until the server accepts it,
-// so a retry after a network error makes no second Application.
-function useIdempotentPost() {
+// so a retry after a network error makes no second Application. A key that the server refuses is dropped.
+export function useIdempotentPost() {
   const busy = useRef(false)
   const last = useRef(null)   // { request, key }
   const [sending, setSending] = useState(false)
@@ -43,6 +43,9 @@ function useIdempotentPost() {
       const { data } = await api.post(path, body, { headers: { 'Idempotency-Key': last.current.key } })
       last.current = null
       return data
+    } catch (error) {
+      if (error?.response?.data?.details?.field === 'Idempotency-Key') last.current = null
+      throw error
     } finally {
       busy.current = false
       setSending(false)
@@ -51,7 +54,7 @@ function useIdempotentPost() {
   return { post, sending }
 }
 
-function refusalText(error) {
+export function refusalText(error) {
   switch (errorCode(error)) {
     case 'apply.form_url_not_allowed':
       return 'This link is not allowed. Use the public page of the Employer Form, not a job board. '

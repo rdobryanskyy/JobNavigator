@@ -9,6 +9,36 @@ export const listApplications = ({ status, after } = {}) =>
 export const getApplication = (id) => body(api.get(`/apply/applications/${encodeURIComponent(id)}`))
 export const unlockWithPin = (pin) => body(api.post('/apply/unlock', { pin }))
 
+// The review of one Application (T32). The Approval and the new preparation take an
+// Idempotency-Key, so their callers post the path themselves.
+export const applicationPath = (id) => `/apply/applications/${encodeURIComponent(id)}`
+const part = (id, group, item, action) =>
+  `${applicationPath(id)}/${group}/${encodeURIComponent(item)}/${action}`
+// the reply is a summary: the caller loads the Application again
+export const updateDraft = (id, edits) => api.patch(applicationPath(id), edits).then(() => null)
+export const answerQuestion = (id, question, answer) =>
+  body(api.post(part(id, 'questions', question, 'answer'), answer))
+export const confirmFact = (id, fact, text) =>
+  body(api.post(part(id, 'facts', fact, 'confirmation'), { text }))
+export const withdrawApplication = (id) => body(api.post(`${applicationPath(id)}/withdraw`))
+
+// With `responseType: 'blob'`, the body of an error is a Blob also. Read its code.
+async function readBlobError(error) {
+  const data = error?.response?.data
+  if (data instanceof Blob) {
+    const text = await new Promise((resolve) => {
+      const reader = new FileReader()
+      reader.onloadend = () => resolve(reader.result)
+      reader.readAsText(data)
+    })
+    try { error.response.data = JSON.parse(text) } catch { /* not JSON: no code */ }
+  }
+  throw error
+}
+export const getSnapshotDocument = (snapshot, name) => body(api.get(
+  `/apply/snapshots/${encodeURIComponent(snapshot)}/documents/${name}`, { responseType: 'blob' },
+)).catch(readBlobError)
+
 // Apply settings (T34). The Blocklist, the answers and each confirmation need the PIN.
 const page = (path) => (after) => body(api.get(path, { params: { after: after || undefined } }))
 const at = (path, id) => `${path}/${encodeURIComponent(id)}`
@@ -38,6 +68,15 @@ const ERROR_TEXT = {
   'apply.answer_exists': 'This answer exists already. Change it in the list.',
   'apply.content_changed': 'The data changed and was loaded again. Examine it before you confirm.',
   'apply.invalid_value': 'A value is missing or not valid.',
+  'apply.invalid_state': 'The state of the Application does not allow this action.',
+  'apply.copy_failed': 'The system could not make the PDF files. Nothing was saved. Try again.',
+  'apply.verified_answer_required': 'This answer must be a Verified Answer.',
+  'apply.country_mismatch': 'This answer is for another country.',
+  'apply.question_not_found': 'This question was not found.',
+  'apply.answer_not_found': 'This Verified Answer was not found.',
+  'apply.fact_not_found': 'This fact was not found.',
+  'apply.fact_changed': 'The text of the fact changed. Examine it again.',
+  'apply.document_not_found': 'This document was not found.',
 }
 // The server writes its messages for the contract; the dashboard shows its own text.
 export const errorText = (error, fallback) => ERROR_TEXT[errorCode(error)] || fallback

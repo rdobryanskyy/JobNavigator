@@ -130,6 +130,9 @@ const KIND_LABEL = { current_employer: 'Current employer', related: 'Related com
 const KINDS = [['related', KIND_LABEL.related], ['other', KIND_LABEL.other]]
 const entryId = (entry) => entry.id
 
+// One company on each line
+export const companyLines = (text) => text.split('\n').map((line) => line.trim()).filter(Boolean)
+
 function EmployerForm({ confirmedAt, onSave, onNone, onInvalid }) {
   const [name, setName] = useState('')
   const [related, setRelated] = useState('')
@@ -137,8 +140,7 @@ function EmployerForm({ confirmedAt, onSave, onNone, onInvalid }) {
 
   const save = () => {
     if (!name.trim()) return onInvalid('Enter the name of your current employer.')
-    const companies = related.split('\n').map((line) => line.trim()).filter(Boolean)
-    return onSave({ name: name.trim(), related: companies }, () => { setName(''); setRelated('') })
+    return onSave({ name: name.trim(), related: companyLines(related) }, () => { setName(''); setRelated('') })
   }
 
   return (
