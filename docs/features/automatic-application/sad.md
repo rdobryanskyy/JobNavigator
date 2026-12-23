@@ -15,29 +15,27 @@ target_surfaces: []  # filled in §4 — subset of: backend-service | web-fronte
 
 ## 1. Introduction and goals
 
-<!-- 🎯 Why: a durable record of «what + the three dominant qualities + who is interested». After a year,
-     nobody remembers which three qualities were critical for this system.
-     📋 Write: 1 ¶ intent + 3 lines of top-3 quality goals + a stakeholders table.
-     ¶4 is the override slot. Critic `Override` resolutions write «Decision override: <headline>
-     — rationale: <reason>» bullets here. Then downstream skills see the deliberate choice. -->
-
-**Intent.** <One paragraph from spec §2 Goals — what we build and for whom.>
+**Intent.** Система готує Application для вакансії з Employer Form, показує її Job Seeker, відправляє після Approval або в Unattended Mode і зберігає точний запис кожної Submission. Якщо завершити подачу неможливо, система робить Handoff з готовими документами. Мета — прибрати ручне заповнення форм і не втратити контроль над тим, що, кому та коли відправлено.
 
 **Top-3 quality goals (1-liners; full scenarios in §10):**
 
-1. <e.g. "Availability under partial failure of a downstream module">
-2. <e.g. "Read performance for the dashboard under data-scale growth">
-3. <e.g. "Recoverability with <30 min RTO">
+1. **Правдивість** — 100% Sensitive Answer мають Verified Answer; факт без джерела не потрапляє в Application.
+2. **Без повторів** — 0 повторних Submission після непідтвердженого результату.
+3. **Контроль** — після зупинки нових Submission немає через ≤ 5 с.
+
+Якщо цілі конфліктують, система зупиняється і питає Job Seeker, а не продовжує сама.
 
 **Stakeholders.**
 
 | Role | Interest | Sign-off owner? |
 |---|---|---|
-| <author role from glossary> | <feature usage> | No |
-| <consumer role from glossary> | <read usage> | No |
-| Tech Lead | SAD approval | Yes |
+| Job Seeker | Перевіряє, схвалює та зупиняє відправлення; бачить точний запис | No |
+| Tech Lead | Затверджує SAD і ADR | Yes |
+| Security Lead | Перевіряє передачу персональних даних третім сторонам (spec §6.1) | Yes |
 
-<!-- Decision overrides (¶4) — the critic resolution loop fills them. Else, this stays empty. -->
+**Decision overrides.**
+
+- Decision override: функція охоплює також отримання Employer Form, а не тільки подачу. Job Seeker додає роботодавців на екрані Companies або вставляє посилання на форму до вакансії з job board. Вакансія з невідомим роботодавцем або ненадійним текстом не потрапляє в Unattended Mode — rationale: станом на 2026-12-23 у базі немає жодної вакансії в Німеччині з відомою системою добору персоналу й оцінкою ≥ 70, а 60 із 73 вакансій з оцінкою ≥ 80 ведуть на job board, збережений як компанія.
 
 ## 2. Constraints
 
