@@ -66,37 +66,38 @@ target_surfaces: []  # filled in §4 — subset of: backend-service | web-fronte
 
 ## 3. Context and scope
 
-<!-- 🎯 Why: shows the SYSTEM BOUNDARY — who talks to it from outside, and where the trust zone ends.
-     Without §3, §5 and §8 (authorization) are not clear. Nobody knows what is «inside» vs «outside».
-     📋 Write: 2–3 sentences of business context + an external-systems table + a C4Context block.
-     📌 «External: none (deliberate, no third-party in v1)» is also a decision. Write it.
-     Trust boundary — the line after which you do not trust data without a check.
-     Never N/A — a greenfield also draws the planned actors + external systems. -->
+JobNavigator збирає вакансії, оцінює їх і готує документи. Ця функція додає останній крок: передачу Application роботодавцю через Employer Form. Межа довіри проходить навколо інсталяції: текст вакансії та форми — недовірені дані, які не можуть змінити жодне налаштування Job Seeker (AC-28).
 
-<Business context in 2–3 sentences. What the system does for whom.>
-
-<!-- brownfield: <one-line scan summary> (or «N/A — greenfield repo» if no source existed) -->
+<!-- brownfield: FastAPI + React + PostgreSQL + APScheduler в одному процесі; Chrome-розширення заповнює форми, але не відправляє їх; 16 ATS-модулів тільки читають вакансії. Scan 2026-12-23, commit 4d5fceb. -->
 
 **External systems (in / out):**
 
 | Actor or system | Type | Interaction |
 |---|---|---|
-| <author role> | Person | <what they do> |
-| <external service> | System (internal/external) | <interaction> |
-| <identity provider> | System (external) | <provides auth tokens> |
+| Job Seeker | Person | Перевіряє, схвалює, зупиняє; додає роботодавців і посилання на форми |
+| Employer Form | System (external) | Показує питання та згоди; отримує Application. Єдиний одержувач персональних даних |
+| Кар'єрні сторінки роботодавців | System (external) | Дають вакансії та їхній стан (відкрита чи закрита) |
+| Локальний AI Provider (LM Studio, Ollama) | System (external process, та сама машина) | Пише документи та чернетки Open Answer |
+| Telegram | System (external) | Отримує тільки нейтральне сповіщення без компанії, посади та відповідей |
 
-**C4 Context (L1):** <!-- syntax → references/c4-mermaid-syntax.md. Real names, no <placeholder> stubs. -->
+**C4 Context (L1):**
 
 ```mermaid
 C4Context
-    title <feature> — System Context
+    title automatic-application — System Context
 
-    Person(actor, "<Actor role>", "<intent>")
-    System(app, "<Our system>", "<one-sentence description>")
-    System_Ext(ext, "<External system>", "<one-sentence description>")
+    Person(jobSeeker, "Job Seeker", "Перевіряє, схвалює та зупиняє відправлення")
+    System(jobNav, "JobNavigator", "Готує Application, відправляє її та зберігає запис")
+    System_Ext(employerForm, "Employer Form", "Форма заявки в системі добору персоналу")
+    System_Ext(careerPages, "Кар'єрні сторінки", "Вакансії роботодавців та їхній стан")
+    System_Ext(localAi, "Локальний AI Provider", "LM Studio або Ollama на тій самій машині")
+    System_Ext(telegram, "Telegram", "Нейтральні сповіщення")
 
-    Rel(actor, app, "<interaction>", "<protocol>")
-    Rel(app, ext, "<interaction>", "<protocol>")
+    Rel(jobSeeker, jobNav, "Перевіряє, схвалює, зупиняє", "HTTP")
+    Rel(jobNav, careerPages, "Читає вакансії", "HTTPS")
+    Rel(jobNav, localAi, "Просить текст документів", "HTTP")
+    Rel(jobNav, employerForm, "Читає питання, відправляє Application", "HTTPS")
+    Rel(jobNav, telegram, "Сповіщає без персональних даних", "HTTPS")
 ```
 
 ## 4. Solution strategy
