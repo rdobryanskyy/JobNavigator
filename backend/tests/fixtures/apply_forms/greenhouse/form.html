@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Invented Test Engineer - Acme Test GmbH</title></head>
+<body>
+  <div id="content"><p>Invented job text for tests. Thank you for applying your skills with us.
+    Your application has been received.</p>{{description}}</div>
+  <form id="application_form" method="post" action="{{action}}" enctype="multipart/form-data">
+    <input type="hidden" name="authenticity_token" value="invented-token">
+    <label for="first_name">First Name</label>
+    <input type="text" id="first_name" name="first_name" required>
+    <label for="last_name">Last Name</label>
+    <input type="text" id="last_name" name="last_name" required>
+    <label for="email">Email</label>
+    <input type="email" id="email" name="email" required>
+    <label for="location">Location</label>
+    <input type="text" id="location" name="location" maxlength="60">
+    <input type="hidden" name="latitude" value="">
+    <input type="hidden" name="longitude" value="">
+    <label for="resume">Resume/CV</label>
+    <input type="file" id="resume" name="resume" accept=".pdf" required>
+    <label for="cover_letter">Cover Letter</label>
+    <input type="file" id="cover_letter" name="cover_letter" accept=".pdf">
+    <label for="question_1001">Do you need visa sponsorship for Germany?</label>
+    <select id="question_1001" name="question_1001" required>
+      <option value="">Select...</option>
+      <option value="1">Yes, from now on</option>
+      <option value="2">Yes</option>
+      <option value="0">No</option>
+    </select>
+    <fieldset>
+      <legend>Which languages do you speak?</legend>
+      <label><input type="checkbox" name="question_1002[]" value="11"> German</label>
+      <label><input type="checkbox" name="question_1002[]" value="12"> English</label>
+    </fieldset>
+    <label for="question_1003">Why do you want to work with us?</label>
+    <textarea id="question_1003" name="question_1003"></textarea>
+    <label><input type="checkbox" name="data_compliance[gdpr_processing_consent_given]" value="1">
+      Process my data for this application.</label>
+    <label><input type="checkbox" name="data_compliance[gdpr_retention_consent_given]" value="1" checked>
+      Keep my data for future jobs.</label>
+    {{extra}}
+    <button type="submit" id="submit_app">Submit Application</button>
+  </form>
+</body>
+</html>

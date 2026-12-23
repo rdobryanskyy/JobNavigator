@@ -25,6 +25,10 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
+        "chromium: needs a local Chromium; skips when it is absent (CI has none)",
+    )
+    config.addinivalue_line(
+        "markers",
         "mt_no_owner: test_db creates no owner account and runs the test unscoped (MT-1 migration tests)",
     )
     config.addinivalue_line(

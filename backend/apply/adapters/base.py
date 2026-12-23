@@ -33,9 +33,9 @@ class Adapter:
         self._require_confirmed()
         return await self._read_form(url)
 
-    async def fill(self, page, answers):
+    async def fill(self, page, content):
         self._require_confirmed()
-        return await self._fill(page, answers)
+        return await self._fill(page, content)
 
     async def submit(self, page):
         self._require_confirmed()
@@ -52,7 +52,7 @@ class Adapter:
     async def _read_form(self, url: str) -> FormStructure:
         raise AdapterError("channel_unsupported", "no adapter can read this form")
 
-    async def _fill(self, page, answers):
+    async def _fill(self, page, content):
         raise AdapterError("channel_unsupported", "no adapter can fill this form")
 
     async def _submit(self, page):
