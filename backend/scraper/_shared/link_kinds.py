@@ -31,12 +31,25 @@ BOARD_HOSTS = (
     "dribbble.com", "artstation.com", "workwithindies.com", "himalayas.app", "eluta.ca",
     "welcometothejungle.com", "hiring.cafe", "hiringcafe.com", "remoterocketship.com",
     "lnkd.in",   # LinkedIn's short link lands on LinkedIn
+    # German boards of sources/german_boards.py (not google.com: google_careers is an employer)
+    "stepstone.de", "xing.com", "arbeitsagentur.de", "kimeta.de", "karrieresprung.de", "metajob.de",
+    "stellenanzeigen.de", "jobware.de", "jobstairs.de", "kalaydo.de", "jobs.de", "backinjob.de",
+    "stellenanbieter.de", "yourfirm.de", "jobsintown.de", "1a-stellenmarkt.de", "finest-jobs.com",
+    "aktuelle-jobs.de", "hotelcareer.de", "bankjob.de", "ibusiness.de", "ingenieurcenter.de",
+    "chemie.de", "handwerkerjobs.de", "pharmajobs.com",
+    # Other aggregators
+    "jooble.org", "adzuna.de", "talent.com", "joblift.de", "meinestadt.de",
+    # Country hosts of the boards above
+    "glassdoor.de", "glassdoor.at", "glassdoor.ch", "glassdoor.co.uk", "glassdoor.fr",
+    "glassdoor.nl", "monster.de", "monster.at", "monster.ch", "monster.co.uk", "monster.fr",
+    "stepstone.at", "stepstone.be", "stepstone.nl", "adzuna.com", "adzuna.at", "adzuna.ch",
+    "adzuna.co.uk",
 )
 
 
 def _on_board(url: str) -> bool:
     try:
-        host = _host(urlparse(unwrap(url)))
+        host = _host(urlparse(unwrap(url))).rstrip(".")   # "stepstone.de." is the same site
     except Exception:
         return True
     return not host or any(_is(host, b) for b in BOARD_HOSTS)
