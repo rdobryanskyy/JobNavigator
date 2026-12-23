@@ -110,7 +110,7 @@ class Sender:
         for submission_id, account_id, mode in queued:
             with use_account(account_id), models.SessionLocal() as db:
                 if mode == "unattended":   # the worker can have died after the third result
-                    _stop_after_three_failures(db, now)
+                    stop_after_three_failures(db, now)
                 if sending.start_submission(db, submission_id, now=now):
                     return submission_id, account_id, "running"
         return None
@@ -207,7 +207,7 @@ class Sender:
             settings = repo_settings.get_settings(db)
             if settings is None or settings.unattended_enabled_at is None:
                 return "unattended_off"
-            if _limit_reached(db, submission.id, settings.daily_limit, now):
+            if unattended_used(db, now, except_id=submission.id) >= settings.daily_limit:
                 return "daily_limit_reached"
         if (snapshot is None or snapshot.sha256 != submission.snapshot_sha256
                 or not snapshots.verify_snapshot(snapshot)):
@@ -240,7 +240,7 @@ class Sender:
                 db, submission_id, status, reason_code=reason_code,
                 confirmation_text=confirmation_text, now=now)
             if submission.mode == "unattended" and status in ("failed", "unconfirmed"):
-                _stop_after_three_failures(db, now)
+                stop_after_three_failures(db, now)
 
 
 def _unfinished():
@@ -292,15 +292,14 @@ def _blocklist_reason(db, company) -> str | None:
     return reason
 
 
-def _limit_reached(db, submission_id, limit, now) -> bool:
+def unattended_used(db, now, *, except_id=None) -> int:
     """The Unattended Submissions that started on this German day, with any result (AC-13)."""
     submission = models.Submission
     start, end = berlin_day_bounds(now)
-    used = db.query(submission.id).filter(
-        submission.mode == "unattended", submission.id != submission_id,
+    return db.query(submission.id).filter(
+        submission.mode == "unattended", submission.id != except_id,
         submission.reason_code.is_distinct_from("daily_limit_reached"),   # it did not go out
         submission.started_at >= start, submission.started_at < end).count()
-    return used >= limit
 
 
 def _form_of(questions, consents) -> tuple:
@@ -319,7 +318,7 @@ def _fill_content(content) -> dict:
     return {"questions": content["answers"], "consents": content["consents"], "files": files}
 
 
-def _stop_after_three_failures(db, now) -> None:
+def stop_after_three_failures(db, now) -> None:
     """Turn off Unattended Mode and cancel its queue (AC-16)."""
     settings = sending._locked_settings(db)
     enabled_at = settings and settings.unattended_enabled_at

@@ -78,7 +78,7 @@ def _set(package, values: dict) -> None:
         setattr(package, name, value)
 
 
-async def request_preparation(db, job_id, *, form_url=None, company=None):
+async def request_preparation(db, job_id, *, form_url=None, company=None, origin="manual"):
     """(package, created). A vacancy with a package gets no second one and no new start.
 
     documents.NoMasterCV, sources.FormUrlNotAllowed, repo.NotFound: no package.
@@ -93,7 +93,7 @@ async def request_preparation(db, job_id, *, form_url=None, company=None):
     form = await sources.employer_form(db, job, form_url=form_url, company=company)
     employer = sources.check_source(db, job, form).company
     return repo.create_package(db, job_id=job_id, company=employer, title=job.title or "",
-                               values=_form_values(form))
+                               origin=origin, values=_form_values(form))
 
 
 def _require_again(db, package) -> None:
@@ -123,6 +123,7 @@ async def prepare_again(db, package_id, *, form_url=None, company=None):
     package = repo._require(db, models.ApplicationPackage, package_id, lock=True)
     _require_again(db, package)   # it can change during the requests
     package.status = "preparing"
+    package.origin = "manual"   # AC-37: it needs an Approval from now on
     repo._set_reason(package, None)
     if company:
         package.company = employer

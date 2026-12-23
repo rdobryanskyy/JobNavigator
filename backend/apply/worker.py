@@ -130,7 +130,6 @@ class Worker:
                 await self._read_form(request.id, stop)
             return
         await self._sender.run_next(stop)
-        # T24: select the Unattended Submissions here.
 
     def _beat(self) -> None:
         now = self._clock()
