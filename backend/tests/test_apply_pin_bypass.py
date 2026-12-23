@@ -234,6 +234,8 @@ ROUTES = {
 }
 
 # Routes that name a résumé or a letter in their code but give and change no content.
+# The Application routes: the detail has its own PIN tests (test_apply_routes_applications.py),
+# and the contract permits the draft edit without the PIN (updateApplicationDraft).
 _NO_CONTENT = """
 GET /api/resumes/templates
 GET /api/cover-letters/templates
@@ -244,6 +246,11 @@ POST /api/persona/import
 PATCH /api/jobs/{job_id}
 GET /api/apply/master-cvs
 POST /api/apply/master-cvs/{resume_id}/confirmation
+GET /api/apply/applications
+POST /api/apply/applications
+GET /api/apply/applications/{package_id}
+PATCH /api/apply/applications/{package_id}
+POST /api/apply/applications/{package_id}/prepare
 GET /api/stats/score-distribution
 """
 ROUTES.update({tuple(line.split()): (NONE, []) for line in _NO_CONTENT.split("\n") if line})

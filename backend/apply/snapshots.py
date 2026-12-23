@@ -117,21 +117,35 @@ def _inputs(package: ApplicationPackage) -> dict:
     return {name: getattr(package, name) for name in names}
 
 
+def _pages(db, inputs: dict) -> tuple:
+    """(CV page, Cover Letter page or None) of the documents of `_inputs`."""
+    letter_id = inputs["cover_letter_id"]
+    return _cv_page(db, inputs["resume_id"]), _letter_page(db, letter_id) if letter_id else None
+
+
+async def _render_pages(pages: tuple, render=None) -> tuple:
+    """(PDF of the CV, PDF of the Cover Letter or None)."""
+    render = render or _render_offline
+    cv_page, letter_page = pages
+    return (await render(cv_page[0], **cv_page[1]),
+            await render(letter_page[0], **letter_page[1]) if letter_page else None)
+
+
+def _content(inputs: dict, pdfs: tuple, *, job_text, form_text) -> dict:
+    """The content columns of a copy."""
+    names = ("answers", "consents", "facts", "form_url")
+    return dict(cv_pdf=pdfs[0], cover_letter_pdf=pdfs[1], job_text=job_text,
+                form_text=form_text, **{name: inputs[name] for name in names})
+
+
 async def create_snapshot(db, package_id, *, job_text, form_text,
                           render=None) -> PackageSnapshot:
     """Make the PDF files one time and save the next version of the copy."""
-    render = render or _render_offline
     inputs = _inputs(repo._require(db, ApplicationPackage, package_id))
-    cv_page = _cv_page(db, inputs["resume_id"])
-    letter_id = inputs["cover_letter_id"]
-    letter_page = _letter_page(db, letter_id) if letter_id else None
+    pages = _pages(db, inputs)
     db.commit()   # no open transaction during the render
-    cv_pdf = await render(cv_page[0], **cv_page[1])
-    letter_pdf = await render(letter_page[0], **letter_page[1]) if letter_page else None
-    content = dict(
-        cv_pdf=cv_pdf, cover_letter_pdf=letter_pdf, answers=inputs["answers"],
-        consents=inputs["consents"], facts=inputs["facts"], job_text=job_text,
-        form_text=form_text, form_url=inputs["form_url"])
+    pdfs = await _render_pages(pages, render)
+    content = _content(inputs, pdfs, job_text=job_text, form_text=form_text)
     for _ in range(_SAVE_ATTEMPTS):
         newest = _newest_version(db, package_id)
         try:

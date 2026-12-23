@@ -9,12 +9,13 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import Field, StringConstraints
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
-from backend.accounts.owned import parse_uuid
-from backend.api.apply_guard import require_human
+from backend.api.apply_common import (
+    Cursor, Limit, Text, _Body, _invalid, _iso, _no_nul, _row_id, human_only,
+)
 from backend.api.errors import APIError
 from backend.apply import answers, repo_settings, sources
 from backend.apply.domain.companies import company_key
@@ -22,29 +23,15 @@ from backend.apply.domain.timing import _utc
 from backend.models.db import BlocklistEntry, Company, Resume, VerifiedAnswer, get_db
 
 router = APIRouter(prefix="/apply", tags=["apply-settings"])
-human_only = [Depends(require_human)]
 
 
 # ── Values of the requests ───────────────────────────────────────────────────
 
-def _no_nul(text: str) -> str:
-    if "\x00" in text:   # PostgreSQL has no such text
-        raise ValueError("The text has a NUL character")
-    return text
-
-
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_no_nul)]
 Country = Annotated[str, StringConstraints(pattern="^[A-Z]{2}$")]
 Sha256 = Annotated[str, StringConstraints(pattern="^[0-9a-f]{64}$")]
-Cursor = Annotated[str | None, Query(max_length=200)]
-Limit = Annotated[int, Query(ge=1, le=100)]
 AnswerKind = Literal[
     "work_permit", "work_permit_type", "visa_sponsorship_now", "visa_sponsorship_future",
     "salary", "notice_period", "start_date", "language_level", "fact", "other"]
-
-
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class BlocklistEntryCreate(_Body):
@@ -71,19 +58,6 @@ class VerifiedAnswerUpdate(_Body):
 
 class ContentConfirmation(_Body):
     content_hash: Sha256
-
-
-def _invalid(field: str) -> APIError:
-    return APIError(422, "apply.invalid_value", "A value is missing or not valid.",
-                    {"field": field})
-
-
-def _row_id(value: str, code: str, message: str) -> uuid.UUID:
-    """An id with a wrong form is the id of no row."""
-    row_id = parse_uuid(value)
-    if row_id is None:
-        raise APIError(404, code, message)
-    return row_id
 
 
 # ── Pages ────────────────────────────────────────────────────────────────────
@@ -132,10 +106,6 @@ def _page(query, model, order, view, *, after, before, limit) -> dict:
             "has_prev": more if before else bool(after),
             "next_cursor": _encode_cursor(rows[-1][0].id, rows[-1][1])
             if has_next and rows else None}
-
-
-def _iso(moment) -> str | None:
-    return _utc(moment).isoformat() if moment else None
 
 
 # ── Blocklist (AC-17, AC-18) ─────────────────────────────────────────────────

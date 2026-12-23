@@ -63,9 +63,12 @@ def _state_reason(db, package, has_gaps: bool) -> Reason | None:
     return Reason("apply.invalid_state", {"status": package.status})
 
 
-def _already_applied(db, package) -> list:
-    """An application for this vacancy, also for a posting that is merged with it."""
-    job = db.query(Job).filter(Job.id == package.job_id).first() if package.job_id else None
+def already_applied(db, job_id, package_id=None) -> list:
+    """An application for this vacancy, also for a posting that is merged with it.
+
+    `package_id` is the package of the caller, which does not count.
+    """
+    job = db.query(Job).filter(Job.id == job_id).first() if job_id else None
     if job is None:
         return []
     root = job.duplicate_of or job.id
@@ -73,7 +76,7 @@ def _already_applied(db, package) -> list:
         or_(Job.id == root, Job.duplicate_of == root))]
     tracked = db.query(Application.id).filter(Application.job_id.in_(ids)).first()
     sent = db.query(ApplicationPackage.id).filter(
-        ApplicationPackage.job_id.in_(ids), ApplicationPackage.id != package.id,
+        ApplicationPackage.job_id.in_(ids), ApplicationPackage.id != package_id,
         ApplicationPackage.status.in_(_SENT_STATUSES)).first()
     return [Reason("apply.already_applied")] if tracked or sent else []
 
@@ -245,7 +248,7 @@ def _findings(db, package_id, closed, now, *, seen_sha256=None, company_ids=(),
     blocked, company_rows = _blocklist(db, package, set(company_ids))
     similar_role, role_rows = _same_role(db, package, roles, now)
     reasons = [
-        *([state] if state else []), *_already_applied(db, package), *content,
+        *([state] if state else []), *already_applied(db, package.job_id, package.id), *content,
         *([Reason("apply.snapshot_outdated")] if outdated else []),
         *_employer_missing(db), *closed, *blocked, *similar_role]
     return _Findings(reasons, snapshot.id if snapshot else None, [*company_rows, *role_rows])

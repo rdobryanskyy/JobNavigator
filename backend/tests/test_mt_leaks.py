@@ -86,6 +86,7 @@ PARAM_MODELS = {
     "persona_id": "persona",
     "entry_id": "blocklist_entry",
     "answer_id": "verified_answer",
+    "package_id": "package",
 }
 PLURAL_PARAMS = {"job_ids": "job", "resume_ids": "resume", "company_ids": "company",
                  "search_ids": "search", "app_ids": "application",
@@ -155,7 +156,7 @@ def _ids():
     return {k: uuid.uuid4() for k in (
         "search", "company", "job", "job_new", "application", "interview", "resume", "tailored",
         "cover_letter", "tracer_link", "click", "tracer_link_cl", "click_cl", "activity", "llm", "job_run", "scrape_log",
-        "location", "blocklist_entry", "verified_answer")}
+        "location", "blocklist_entry", "verified_answer", "package")}
 
 
 def _seed(db, account_id, ids, text, token, persona_id):
@@ -256,7 +257,7 @@ def _seed(db, account_id, ids, text, token, persona_id):
             m.CompanyConfirmation(blocklist_entry_id=entry_id, company_key=f"co {text}"),
         ])
         db.flush()
-        package_id, snapshot_id = uuid.uuid4(), uuid.uuid4()
+        package_id, snapshot_id = ids["package"], uuid.uuid4()
         db.add(m.ApplicationPackage(
             id=package_id, job_id=ids["job"], company_id=ids["company"], resume_id=ids["tailored"],
             cover_letter_id=ids["cover_letter"], application_id=ids["application"], company=co_name,
@@ -601,7 +602,8 @@ def test_route_does_not_leak_b(method, path, direction, client, test_db, account
     sent = _sent_values(url, query, body)
 
     def call():
-        kw = {"params": query}
+        # The key that createApplication and prepare must have; without it they stop at 422.
+        kw = {"params": query, "headers": {"Idempotency-Key": str(uuid.uuid4())}}
         if body is not None:
             kw["json"] = body
         return client.request(method, url, follow_redirects=False, **kw)
