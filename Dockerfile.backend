@@ -17,8 +17,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Install Playwright Chromium browser only (skip install-deps since we handled it above)
-RUN playwright install chromium
+# Install Playwright Chromium browser only (skip install-deps since we handled it above).
+# The folder is not in /root: the `submitter` container runs as its own user.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN playwright install chromium && useradd --uid 10001 --create-home submitter
 
 COPY backend/ ./backend/
 # .env is passed via docker-compose env_file, not baked into image

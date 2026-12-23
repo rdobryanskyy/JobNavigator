@@ -71,6 +71,38 @@ services:
       - claude_accounts:/root/.claude-accounts
       - runner_control:/run/jobnavigator-runner
 
+  # Reads the application forms of employers and sends approved applications (one replica only:
+  # a second one waits for the lock of the first). It opens pages of other companies, so it gets
+  # no .env, no port and no root user. Restart it after a change in backend/apply/.
+  submitter:
+    image: ghcr.io/vesaias/jobnavigator-backend:${JN_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "backend.apply.worker"]
+    user: submitter
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s   # time to close Chromium and to save the state
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    environment:
+      DATABASE_URL: postgresql://jobnavigator:${POSTGRES_PASSWORD:-password}@db:5432/jobnavigator
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started   # it makes the tables
+    volumes:
+      - ./backend:/app/backend:ro
+    tmpfs:
+      - /app/backend/.linkedin_api   # hides the LinkedIn session of the backend
+
   runner-manager:
     image: ghcr.io/vesaias/jobnavigator-runner-manager:${JN_IMAGE_TAG:-latest}
     build:
