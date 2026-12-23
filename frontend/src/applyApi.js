@@ -80,3 +80,26 @@ const ERROR_TEXT = {
 }
 // The server writes its messages for the contract; the dashboard shows its own text.
 export const errorText = (error, fallback) => ERROR_TEXT[errorCode(error)] || fallback
+
+// Unattended Mode (T35). A read needs no PIN, each change needs it.
+export const getUnattended = () => body(api.get('/apply/unattended'))
+export const enableUnattended = (limits) => body(api.put('/apply/unattended', limits))
+export const updateSendLimits = (changes) => body(api.patch('/apply/unattended', changes))
+export const disableUnattended = () => body(api.delete('/apply/unattended'))
+
+export const LIMIT_NAME = { min_score: 'minimum score', daily_limit: 'daily limit' }
+export const rangeText = (field, minimum, maximum) =>
+  `The ${LIMIT_NAME[field]} must be a whole number from ${minimum} to ${maximum}.`
+
+const UNATTENDED_TEXT = {
+  'apply.trial_run_incomplete': ({ remaining }) =>
+    `The Trial Run is not complete. Confirmed Submissions that remain: ${remaining}.`,
+  'apply.sending_stopped': () => 'Sending is stopped. Resume sending first.',
+  'apply.master_cv_not_confirmed': () => 'Confirm a Master CV under Trusted sources first.',
+  'apply.no_allowed_ats': () => 'Select one or more recruitment systems.',
+  'apply.ats_not_supported': ({ ats }) => `These systems are not supported: ${ats.join(', ')}.`,
+  'apply.out_of_range': ({ field, minimum, maximum }) => rangeText(field, minimum, maximum),
+}
+export const unattendedErrorText = (error) =>
+  UNATTENDED_TEXT[errorCode(error)]?.(error.response.data.details || {})
+  || errorText(error, 'The change was not saved. Try again.')

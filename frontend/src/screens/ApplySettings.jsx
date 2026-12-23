@@ -1,10 +1,11 @@
-// Apply settings: Blocklist, Verified Answers and trusted sources (T34).
+// Apply settings: Blocklist, Verified Answers, trusted sources and Unattended Mode (T34, T35).
 import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
 import AnswerSettings from '../components/apply/AnswerSettings'
 import BlocklistSettings from '../components/apply/BlocklistSettings'
 import { usePinUnlock } from '../components/apply/PinUnlock'
 import SourceSettings from '../components/apply/SourceSettings'
+import UnattendedSettings from '../components/apply/UnattendedSettings'
 import { HeaderRow, PageTitle } from '../ui'
 import { useTitle } from '../useTitle'
 
@@ -24,6 +25,7 @@ export default function ApplySettings() {
         <BlocklistSettings {...access} />
         <AnswerSettings {...access} />
         <SourceSettings {...access} />
+        <UnattendedSettings {...access} />
       </div>
       {pinDialog}
     </div>
