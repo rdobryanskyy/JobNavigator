@@ -367,13 +367,24 @@ The ADR files are in `docs/features/automatic-application/adr/NNNN-*.md`.
 
 ## 12. Glossary
 
-<!-- 🎯 Why: ⭐ the DOMAIN GLOSSARY that stops arguments a year later («checkpoint — weekly or
-     biweekly? quarter — calendar or fiscal?»).
-     📋 Write: a term / meaning table. Mix business + technical terms.
-     📌 e.g. «Lesson | a unit inside a course made of blocks (text, video)». -->
+Канонічні визначення — у [CONTEXT.md](./CONTEXT.md). Тут стислий зміст термінів, які використовує цей документ.
 
 | Term | Meaning |
 |---|---|
-| <e.g. domain object A> | <its meaning in this domain> |
-| <e.g. domain object B> | <its meaning> |
-| <e.g. domain invariant name> | <the rule, in plain language> |
+| Application | Пакет для однієї вакансії: Tailored CV, Cover Letter, відповіді та згоди. У коді — `ApplicationPackage`, бо таблиця `applications` є трекером |
+| Approval | Рішення Job Seeker відправити точно той вміст, який він бачить |
+| Blocklist | Компанії, яким система ніколи не відправляє Application |
+| Employer Form | Форма заявки на сайті роботодавця, кадрової агенції або в їхній системі добору персоналу |
+| Handoff | Передача Application людині з причиною та готовими документами |
+| Job Seeker | Людина, від імені якої йде Application |
+| Open Answer | Відповідь на відкрите питання без нових фактів; діє в одній Application |
+| Send Limits | Мінімальна оцінка вакансії та денний ліміт для Unattended Mode |
+| Sensitive Answer | Відповідь про дозвіл на роботу, зарплату, строк попередження, дату початку або рівень мови |
+| Submission | Одна спроба передати Application через Employer Form |
+| Trial Run | Серія справжніх Submission з Approval перед Unattended Mode |
+| Unattended Mode | Відправлення без окремого Approval у межах Send Limits |
+| Verified Answer | Відповідь або факт, які Job Seeker сам ввів або підтвердив |
+| Адаптер | Модуль, який знає форму однієї системи добору персоналу (ADR-0005) |
+| Копія (snapshot) | Незмінний вміст Application із SHA-256, на який посилається Approval (ADR-0003) |
+| Submitter | Контейнер, який читає форми та виконує Submission (ADR-0001) |
+| Трекер | Наявний список поданих заявок, таблиця `applications` (ADR-0009) |
