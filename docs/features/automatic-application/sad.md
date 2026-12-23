@@ -9,10 +9,6 @@ target_surfaces: ["backend-service", "web-frontend", "worker"]
 
 # Software Architecture Document — automatic-application
 
-<!-- 12 Arc42 sections. Empty section → <!-- N/A: <one-line reason> -->. -->
-<!-- C4 Context (L1) is inline in §3. C4 Container (L2) is inline in §5. -->
-<!-- Numbers in §10 come VERBATIM from spec.md §6 NFR. Do not invent or round numbers. -->
-
 ## 1. Introduction and goals
 
 **Intent.** Система готує Application для вакансії з Employer Form, показує її Job Seeker, відправляє після Approval або в Unattended Mode і зберігає точний запис кожної Submission. Якщо завершити подачу неможливо, система робить Handoff з готовими документами. Мета — прибрати ручне заповнення форм і не втратити контроль над тим, що, кому та коли відправлено.
@@ -36,6 +32,9 @@ target_surfaces: ["backend-service", "web-frontend", "worker"]
 **Decision overrides.**
 
 - Decision override: функція охоплює також отримання Employer Form, а не тільки подачу. Job Seeker додає роботодавців на екрані Companies або вставляє посилання на форму до вакансії з job board. Вакансія з невідомим роботодавцем або ненадійним текстом не потрапляє в Unattended Mode — rationale: станом на 2026-12-23 у базі немає жодної вакансії в Німеччині з відомою системою добору персоналу й оцінкою ≥ 70, а 60 із 73 вакансій з оцінкою ≥ 80 ведуть на job board, збережений як компанія.
+- Decision override: Unattended Mode бере тільки вакансії з кар'єрних сторінок, які Job Seeker підтвердив із PIN. Вакансія зі вставленим посиланням, ручним або MCP-імпортом потребує Approval, а система називає цю умову (доповнює AC-13, AC-14, AC-29) — rationale: назва роботодавця з іншого джерела може бути хибною, і тоді Blocklist не захищає.
+- Decision override: перший випуск підтримує дві системи (Greenhouse, Personio), а не три найчастіші (spec §8) — rationale: серед вакансій у Німеччині база має лише дві відомі системи, Greenhouse та Ashby, кожну з одним роботодавцем; Ashby дає тільки OpenAI, а Personio вибрано як німецьку систему.
+- Decision override: факт і компанія, які змінив AI-клієнт, не є надійним джерелом без підтвердження Job Seeker з PIN (ADR-0006, ADR-0008) — rationale: MCP-інструменти можуть змінити базове CV та список компаній, а це джерела для перевірки фактів і Unattended Mode.
 
 ## 2. Constraints
 
@@ -107,12 +106,12 @@ C4Context
 **Top strategic choices (the seeds for ADRs):**
 
 1. **Окремий worker для форм** — Submission не залежить від відкритого браузера Job Seeker, а перезапуск backend чи ворожа сторінка форми не зачіпає API. Worker не використовує `_STEALTH_ARGS` і не приховує автоматизацію, бо система не обходить захист від ботів (§2). → [ADR-0001](./adr/0001-run-submissions-in-separate-worker-container.md)
-2. **PostgreSQL як черга і як запис** — Одна таблиця `submissions` є чергою, станом і журналом. Worker зберігає позначку перед натисканням «відправити», тому після збою система знає, що натискання могло відбутися, і не повторює спробу (ціль 2). → [ADR-0002](./adr/0002-use-postgresql-table-as-submission-queue.md)
+2. **PostgreSQL як черга і як запис** — Одна таблиця `submissions` є чергою, станом і журналом. Worker зберігає позначку перед натисканням «відправити», тому після збою система знає, що натискання могло відбутися, і не повторює спробу (ціль 2). Одне блокування на всю інсталяцію не дає працювати другому worker. → [ADR-0002](./adr/0002-use-postgresql-table-as-submission-queue.md)
 3. **Approval стосується незмінної копії** — Approval посилається на SHA-256 копії з PDF, відповідями, згодами й текстом вакансії. Worker відправляє саме ці байти. → [ADR-0003](./adr/0003-freeze-approved-content-as-hashed-snapshot-in-database.md)
 4. **Правда має джерело** — Verified Answer зберігається в окремих таблицях із країною, датою та формулюваннями ([ADR-0004](./adr/0004-store-verified-answers-in-dedicated-tables.md)). Кожен факт має посилання на джерело, яке перевіряє код, а не модель ([ADR-0008](./adr/0008-link-facts-to-sources-and-check-them-in-code.md)). Обидва рішення підтримують ціль 1.
 5. **Окремий адаптер для кожної системи добору персоналу** — Адаптер точно знає структуру однієї системи. Невідома форма або поле веде до Handoff, а не до здогадки. → [ADR-0005](./adr/0005-use-one-adapter-per-recruitment-system.md)
-6. **Рішення приймає тільки людина** — Approval, Send Limits, Blocklist, Verified Answer і список дозволених систем потребують PIN; запити MCP та API-ключа система відхиляє. «Зупинити все» PIN не потребує (ціль 3). → [ADR-0006](./adr/0006-require-pin-unlock-for-human-only-commands.md)
-7. **Тільки локальний AI Provider** — Підготовка працює в режимі local-only всередині `call_llm`, без резервного провайдера. → [ADR-0007](./adr/0007-enforce-local-only-mode-in-shared-llm-client.md)
+6. **Рішення приймає тільки людина** — Дії зі списку в ADR-0006 потребують PIN, зокрема Approval, налаштування безпеки та підтвердження Master CV; запити MCP та API-ключа для них система відхиляє. «Зупинити все» PIN не потребує (ціль 3). → [ADR-0006](./adr/0006-require-pin-unlock-for-human-only-commands.md)
+7. **Тільки локальний AI Provider** — Підготовка працює в режимі local-only. Його перевіряють `_dispatch` і `call_autofill_llm_stream`, через які проходить кожен виклик моделі. → [ADR-0007](./adr/0007-enforce-local-only-mode-in-shared-llm-client.md)
 8. **Нові таблиці для Application** — Наявна таблиця `applications` лишається трекером поданих заявок. Рядок трекера виникає після підтвердженої або ручної подачі. → [ADR-0009](./adr/0009-keep-application-packages-in-new-tables.md)
 
 Each tactical decision in later sections must trace to one of these seeds. A tactical decision that *contradicts* a strategic choice is a red flag. Show it in §11.
@@ -126,7 +125,7 @@ Each tactical decision in later sections must trace to one of these seeds. A tac
 ```
 backend/apply/
 ├── domain/          # чисті правила: стани, умови AC-13, порівняння тексту, компаній і питань
-├── repo.py          # пакети, копії, Submission, Verified Answer, Blocklist, Send Limits
+├── repo.py          # пакети, копії, Submission, Verified Answer, Blocklist, поточний роботодавець, Send Limits
 ├── preparation.py   # Tailored CV, Cover Letter, Open Answer у режимі local-only (ADR-0007)
 ├── facts.py         # перевірка джерел (ADR-0008)
 ├── snapshots.py     # PDF, SHA-256, видалення копій (ADR-0003)
@@ -149,9 +148,34 @@ frontend/src/screens/
 - для вакансії з job board Job Seeker вставляє посилання на форму і назву роботодавця;
 - система не переходить за посиланнями job board, які забороняє `robots.txt`.
 
-Unattended Mode бере тільки вакансії з доданих кар'єрних сторінок. Вакансія, яка має невідомого роботодавця, текст меню сайту замість опису або походить із ручного чи MCP-імпорту, потребує Approval. Німецькі job boards треба додати до `BOARD_HOSTS`, інакше система вважає їх сайтами роботодавців.
+Unattended Mode бере тільки вакансії з кар'єрних сторінок компаній, які Job Seeker підтвердив із PIN. Зміна посилання або назви компанії скасовує це підтвердження. Вакансія, яка має невідомого роботодавця, текст меню сайту замість опису або походить із ручного чи MCP-імпорту, потребує Approval. Німецькі job boards треба додати до `BOARD_HOSTS`, інакше система вважає їх сайтами роботодавців.
 
-**Стани Application:** `preparing` → `needs_input` → `ready` → `approved` → `submitted`; окремо `handoff`, `closed`, `withdrawn`. **Стани Submission:** `queued` → `running` → `clicking` → `confirmed` / `unconfirmed` / `failed` / `handoff`.
+**Стани Application**
+
+| State | Meaning |
+|---|---|
+| `preparing` | Система читає форму та готує документи. Після перезапуску підготовка починається знову |
+| `paused` | Локальний AI Provider недоступний; підготовка продовжується після відновлення (AC-27) |
+| `needs_input` | Бракує відповіді, документа або джерела факту |
+| `ready` | Копія готова до Approval |
+| `approved` | Є чинний Approval; Submission у черзі або виконується |
+| `submitted` | Подачу підтверджено або Job Seeker подав заявку сам (AC-26) |
+| `unconfirmed` | Результат невідомий; чекає на рішення Job Seeker (AC-21) |
+| `handoff`, `closed`, `withdrawn` | Передано людині; вакансію закрито; Job Seeker відмовився |
+
+**Стани Submission**
+
+| State | Meaning | After a restart |
+|---|---|---|
+| `queued` | Чекає на відправлення | Лишається в черзі |
+| `running` | Форма відкрита, натискання ще не було. Номер спроби збережено до відкриття форми | Перша спроба: один повтор. Друга спроба: `failed` і Handoff (AC-30) |
+| `clicking` | Натискання могло відбутися | `unconfirmed`, без повтору |
+| `confirmed`, `unconfirmed`, `failed`, `handoff` | Кінцевий результат. `unconfirmed` змінює тільки Job Seeker | — |
+| `cancelled` | Скасовано до натискання: змінився вміст, минуло 72 години, вакансію закрито, спрацював Blocklist або Job Seeker прибрав Application з черги | — |
+
+Після `cancelled` Application повертається до `ready`, а для закритої вакансії переходить у `closed`. `cancelled` не входить до серії невдач AC-16.
+
+Запит на читання форми — це поле пакета, а не Submission. Читання можна безпечно повторити.
 
 **C4 Container (L2):**
 
@@ -212,17 +236,17 @@ sequenceDiagram
     Web-->>JS: показує документи, відповіді, джерела та згоди
     JS->>Web: вводить PIN і схвалює
     Web->>Api: Approval для цього SHA-256
-    alt бракує відповіді, джерела або роботодавець у Blocklist
+    alt бракує документа, відповіді, джерела або поточного роботодавця, чи компанія у Blocklist
         Api-->>Web: блокує Approval і називає причину
     else Application повна
         Api->>Db: ставить Submission у чергу
-        Sub->>Db: перевіряє зупинку та паузу, бере Submission
+        Sub->>Db: перевіряє зупинку, паузу, Blocklist і 72 години Approval
         Sub->>Form: порівнює вакансію, питання та згоди з копією
-        alt щось змінилося або вакансія закрита
-            Sub->>Db: скасовує Approval і зберігає причину
+        alt щось змінилося, вакансія закрита, Approval застарів або спрацював Blocklist
+            Sub->>Db: зберігає cancelled, скасовує Approval і називає причину
         else без змін
             Sub->>Form: заповнює форму та додає файли з копії
-            Sub->>Db: зберігає стан clicking
+            Sub->>Db: ще раз перевіряє Blocklist, зберігає стан clicking
             Sub->>Form: натискає «відправити»
             Form-->>Sub: підтвердження
             Sub->>Db: зберігає confirmed і рядок трекера
@@ -242,7 +266,7 @@ sequenceDiagram
     participant Sub as Submitter
     participant Form as Employer Form
 
-    Sub->>Db: бере Submission
+    Sub->>Db: бере Submission і зберігає номер спроби
     Sub->>Form: відкриває та заповнює форму
     alt збій до натискання
         Sub->>Form: повторює спробу один раз
@@ -265,7 +289,7 @@ sequenceDiagram
 
 Система працює на комп'ютері Job Seeker у Docker Compose. Додається один сервіс `submitter`: той самий образ, що й `backend`, але з командою `python -m backend.apply.worker`. Він має одну репліку й не відкриває портів. Chromium запускається тільки на час читання форми або Submission.
 
-- `submitter` отримує тільки `DATABASE_URL`. Він не отримує `.env` з ключами AI Provider, Telegram чи Gmail.
+- `submitter` отримує тільки `DATABASE_URL`. Він не отримує `.env`. Ключі, які Job Seeker зберіг у налаштуваннях у базі, він технічно може прочитати (§11).
 - Процес працює не від `root`. Для цього Chromium в образі треба встановити у спільний каталог, бо зараз він лежить у каталозі `root`.
 - Схему бази оновлює тільки `backend` під час запуску. `submitter` чекає, доки з'являться нові таблиці.
 - Зміна правил у `backend/apply/` потребує перезапуску обох сервісів.
@@ -276,7 +300,7 @@ sequenceDiagram
 - Нейтральне сповіщення в Telegram: зупинка Unattended Mode, непідтверджений результат, новий Handoff, відправлена Application.
 
 **Scaling thresholds:**
-- Одна репліка `submitter` достатня: ≤ 1 Submission одночасно і пауза ≥ 2 хв між ними. Блокування рядка в базі захищає від випадкової другої репліки.
+- Одна репліка `submitter` достатня: ≤ 1 Submission одночасно і пауза ≥ 2 хв між ними. Worker тримає одне блокування PostgreSQL (advisory lock) на всю інсталяцію. Друга репліка чекає на нього і не змінює жодного рядка.
 - Список Application розрахований на 500 записів (spec §6). PDF не завантажуються разом зі списком.
 
 ## 8. Crosscutting concepts
@@ -284,12 +308,12 @@ sequenceDiagram
 | Concept | Convention | Where defined |
 |---|---|---|
 | Logging | `getLogger("jobnavigator.apply")`; у журналі є тільки ідентифікатори та стани, без відповідей, компанії й тексту документів | Репозиторій + тут |
-| Authentication | Наявні пароль інсталяції та акаунт. Рішення людини й перегляд копій або Verified Answer потребують PIN (15 хв); запити MCP та API-ключа отримують відмову. «Зупинити все» PIN не потребує | ADR-0006 |
+| Authentication | Наявні пароль інсталяції та акаунт. Дії зі списку в ADR-0006 потребують PIN (15 хв); запити MCP та API-ключа для них отримують відмову. «Зупинити все» PIN не потребує | ADR-0006 |
 | Authorization | `AccountScoped` для кожної нової таблиці; для чужого рядка 404 (AC-22). Worker працює в `use_account(...)` власника Submission | `backend/accounts/` |
 | Error handling | `HTTPException` у routes, `ValueError` у логіці; причина Handoff — код зі списку та текст для Job Seeker | Репозиторій + тут |
 | ID strategy | UUID4 | `backend/models/db.py` |
 | Schema changes | Ідемпотентний SQL у `run_migrations` | `backend/seed.py` |
-| Time | `TIMESTAMPTZ` в UTC; день для денного ліміту — `Europe/Berlin` (AC-13) | Тут |
+| Time | `TIMESTAMPTZ` в UTC; день для денного ліміту — `Europe/Berlin` (AC-13). Approval діє 72 години; worker перевіряє це безпосередньо перед відправленням (AC-05) | Тут |
 | Rate limiting | ≤ 1 Submission одночасно на всю інсталяцію; пауза ≥ 2 хв; зупинка й ліміти — окремо для кожного акаунту | spec §6, тут |
 | Text comparison | Одна функція нормалізації для вакансії, питань і згод: без верстки, пробілів, регістру, дати публікації та номера вакансії (AC-05) | `backend/apply/domain/` |
 | Company matching | Без правової форми, країни та регістру; збіг блокує, подібність ≥ 80% потребує підтвердження (AC-17). Та сама функція для AC-23 | `backend/apply/domain/` |
@@ -353,15 +377,15 @@ The ADR files are in `docs/features/automatic-application/adr/NNNN-*.md`.
 | Сайт блокує автоматизований браузер | Medium | Handoff без обходу; частку Handoff показує статистика; система з високою часткою не входить до Unattended Mode | Tech Lead |
 | Зміна сайту ламає адаптер | Medium | Невідома структура веде до Handoff; тести на збережених сторінках; три невдачі поспіль вимикають Unattended Mode (AC-16) | Tech Lead |
 | Мала локальна модель пише слабкий текст або пропускає джерело | Medium | Перевірка кодом (ADR-0008); порівняти моделі на 20 Application з Approval | Job Seeker |
-| Видалені копії лишаються в резервних копіях бази | Medium | Система зберігає максимум 5 резервних копій; екран видалення попереджає про це | Tech Lead |
-| Сторінка форми атакує Chromium у `submitter` | Medium | Окремий контейнер без ключів і не від `root`; оновлювати Playwright | Tech Lead |
+| Видалені копії лишаються в резервних копіях бази | Medium | Система зберігає 5 останніх копій кожного типу, але копії `pre_upgrade_*` не мають ліміту. Екран видалення попереджає про це; Job Seeker видаляє старі `pre_upgrade_*` вручну | Tech Lead |
+| Сторінка форми атакує Chromium у `submitter` | Medium | Окремий контейнер без `.env` і не від `root`; оновлювати Playwright | Tech Lead |
 | Open architectural decision: умови використання Greenhouse і Personio | Open question | Resolve before `sdd:tasks`; до підтвердження система дає тільки Handoff (spec §8) | Job Seeker |
 | Open architectural decision: частка форм із CAPTCHA або входом | Open question | Resolve before `sdd:implement` другого адаптера; німецьких Employer Form для вимірювання ще немає, тому строк зі spec §8 не виконано; виміряти на 30 вакансіях доданих роботодавців | Job Seeker |
-| Open architectural decision: PIN та отримання Employer Form ще не мають acceptance criteria у spec | Open question | Resolve before `sdd:tasks`; додати AC у spec, щоб задачі й тести мали джерело | Tech Lead |
+| Open architectural decision: PIN, підтвердження Master CV і компаній, отримання Employer Form та обмеження джерел для Unattended Mode ще не мають acceptance criteria у spec | Open question | Resolve before `sdd:tasks`; додати AC у spec, щоб задачі й тести мали джерело | Tech Lead |
 | Open architectural decision: оновити `LEGAL_DISCLAIMER.md` §5 і специфікацію job-navigator | Open question | Resolve before `sdd:implement`; `LEGAL_DISCLAIMER.md` — перед випуском Unattended Mode (spec §8) | Job Seeker |
 
 **Accepted debt (acceptable in v1, plan to fix later):**
-- `submitter` і `backend` мають спільну роль бази. Окрема роль з меншими правами — після першого випуску.
+- `submitter` і `backend` мають спільну роль бази, тому `submitter` може прочитати ключі AI Provider і токен Telegram з таблиці `settings`. Окрема роль з меншими правами — після першого випуску.
 - Тільки два адаптери. Інші системи отримують Handoff.
 - Перевірка фактів порівнює слова й числа, а не зміст (ADR-0008).
 

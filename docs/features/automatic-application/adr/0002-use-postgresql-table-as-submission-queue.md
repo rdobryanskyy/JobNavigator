@@ -26,13 +26,13 @@ Backend передає схвалену Application до worker (ADR-0001). Зб
 
 ## Considered options
 
-1. **Таблиця `submissions` у PostgreSQL** — worker бере один рядок із блокуванням (`FOR UPDATE SKIP LOCKED`).
+1. **Таблиця `submissions` у PostgreSQL** — worker бере один рядок із блокуванням рядка та тримає одне блокування на всю інсталяцію.
 2. **Redis із бібліотекою черг** — окреме сховище з готовими затримками та повторами.
 3. **Прямий HTTP-виклик worker** — backend викликає worker, як зараз викликає `runner-manager`.
 
 ## Decision outcome
 
-**Chosen:** Option 1. Черга і запис — це одні дані, тому вони не можуть розійтися. Worker зберігає стан `clicking` до натискання. Якщо після перезапуску він знаходить `clicking`, то ставить `unconfirmed` і не повторює спробу.
+**Chosen:** Option 1. Черга і запис — це одні дані, тому вони не можуть розійтися. Worker зберігає стан `clicking` до натискання. Якщо після перезапуску він знаходить `clicking`, то ставить `unconfirmed` і не повторює спробу. Для `running` діє збережений номер спроби: один повтор, потім `failed`. Worker тримає advisory lock PostgreSQL на всю інсталяцію й зберігає `clicking` через те саме з'єднання, тому другий worker не може ні відправити, ні змінити чужий рядок.
 
 ## Consequences
 
@@ -45,8 +45,9 @@ Backend передає схвалену Application до worker (ADR-0001). Зб
 - Паузу, зупинку й один дозволений повтор (AC-30) пишемо самі
 
 **Neutral**
+- Перед відправленням worker знову перевіряє Blocklist і 72 години Approval; скасована Submission отримує стан `cancelled`
 - Worker перевіряє прапорець зупинки перед кожним новим рядком; Submission, яка вже виконується, завершується (AC-15)
-- SQLite не підтримує `SKIP LOCKED`, тому тести черги потребують PostgreSQL
+- SQLite не має advisory lock, тому тести черги потребують PostgreSQL
 
 ## Links
 
