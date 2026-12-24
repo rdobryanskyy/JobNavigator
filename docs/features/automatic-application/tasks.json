@@ -1,0 +1,983 @@
+{
+  "slug": "automatic-application",
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Додати таблиці налаштувань, Verified Answer, Blocklist і колонки підтвердження",
+      "layer": "migration",
+      "deps": [],
+      "acs": [
+        "AC-07",
+        "AC-09",
+        "AC-12",
+        "AC-15",
+        "AC-17",
+        "AC-18",
+        "AC-25",
+        "AC-32",
+        "AC-35",
+        "AC-36"
+      ],
+      "dod": "`test_apply_models_settings.py` доводить: таблиці й індекси є, повторний `run_seeds()` не змінює даних, видалена відповідь для США не повертається, видалення акаунту видаляє рядки; up і down проходять на тимчасовій PostgreSQL 16.",
+      "files_hint": [
+        "backend/models/db.py",
+        "backend/seed.py",
+        "backend/accounts/admin.py",
+        "backend/tests/test_apply_models_settings.py",
+        "docs/features/automatic-application/migrations/01_create_apply_settings.up.sql",
+        "docs/features/automatic-application/migrations/01_create_apply_settings.down.sql",
+        "docs/features/automatic-application/migrations/02_create_verified_answers.up.sql",
+        "docs/features/automatic-application/migrations/02_create_verified_answers.down.sql",
+        "docs/features/automatic-application/migrations/03_create_answer_phrasings.up.sql",
+        "docs/features/automatic-application/migrations/03_create_answer_phrasings.down.sql",
+        "docs/features/automatic-application/migrations/04_create_blocklist_entries.up.sql",
+        "docs/features/automatic-application/migrations/04_create_blocklist_entries.down.sql",
+        "docs/features/automatic-application/migrations/05_create_company_confirmations.up.sql",
+        "docs/features/automatic-application/migrations/05_create_company_confirmations.down.sql",
+        "docs/features/automatic-application/migrations/10_create_apply_worker_state.up.sql",
+        "docs/features/automatic-application/migrations/10_create_apply_worker_state.down.sql",
+        "docs/features/automatic-application/migrations/11_add_apply_confirmation_to_companies.up.sql",
+        "docs/features/automatic-application/migrations/11_add_apply_confirmation_to_companies.down.sql",
+        "docs/features/automatic-application/migrations/12_add_master_confirmation_to_resumes.up.sql",
+        "docs/features/automatic-application/migrations/12_add_master_confirmation_to_resumes.down.sql",
+        "docs/features/automatic-application/migrations/13_copy_us_answers_from_personas.up.sql",
+        "docs/features/automatic-application/migrations/13_copy_us_answers_from_personas.down.sql"
+      ]
+    },
+    {
+      "id": "T2",
+      "title": "Додати таблиці пакетів, копій, Submission і підтверджень посади",
+      "layer": "migration",
+      "deps": [
+        "T1"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-03",
+        "AC-05",
+        "AC-20",
+        "AC-21",
+        "AC-23",
+        "AC-26",
+        "AC-30",
+        "AC-31"
+      ],
+      "dod": "`test_apply_models_packages.py` доводить: база відхиляє другий пакет вакансії та другу Submission після `unconfirmed`, дозволяє нову після `failed`, а список пакетів не читає PDF; up і down проходять на тимчасовій PostgreSQL 16.",
+      "files_hint": [
+        "backend/models/db.py",
+        "backend/accounts/admin.py",
+        "backend/tests/test_apply_models_packages.py",
+        "docs/features/automatic-application/migrations/06_create_application_packages.up.sql",
+        "docs/features/automatic-application/migrations/06_create_application_packages.down.sql",
+        "docs/features/automatic-application/migrations/07_create_package_snapshots.up.sql",
+        "docs/features/automatic-application/migrations/07_create_package_snapshots.down.sql",
+        "docs/features/automatic-application/migrations/08_create_submissions.up.sql",
+        "docs/features/automatic-application/migrations/08_create_submissions.down.sql",
+        "docs/features/automatic-application/migrations/09_create_role_confirmations.up.sql",
+        "docs/features/automatic-application/migrations/09_create_role_confirmations.down.sql"
+      ]
+    },
+    {
+      "id": "T3",
+      "title": "Описати стани, причини, структури даних та умови Unattended Mode",
+      "layer": "domain",
+      "deps": [],
+      "acs": [
+        "AC-05",
+        "AC-07",
+        "AC-12",
+        "AC-13",
+        "AC-14",
+        "AC-16",
+        "AC-25",
+        "AC-29"
+      ],
+      "dod": "`test_apply_domain_states.py` і `test_apply_domain_conditions.py` перевіряють кожен дозволений і заборонений перехід, межі 72 год і 90 днів, зміну дня та літній час у Берліні, кожну умову AC-13 окремо та серію, яку Handoff не перериває.",
+      "files_hint": [
+        "backend/apply/__init__.py",
+        "backend/apply/domain/__init__.py",
+        "backend/apply/domain/states.py",
+        "backend/apply/domain/shapes.py",
+        "backend/apply/domain/timing.py",
+        "backend/apply/domain/conditions.py",
+        "backend/tests/test_apply_domain_states.py",
+        "backend/tests/test_apply_domain_conditions.py"
+      ]
+    },
+    {
+      "id": "T4",
+      "title": "Порівнювати текст, компанії та назви посад",
+      "layer": "domain",
+      "deps": [],
+      "acs": [
+        "AC-05",
+        "AC-17",
+        "AC-23"
+      ],
+      "dod": "`test_apply_domain_matching.py` доводить: «X GmbH» збігається з «X Deutschland AG», «Müller» не втрачає літер, межа 80% точна, зміна одного слова помітна, а зміна пробілів, регістру, дати чи номера вакансії — ні.",
+      "files_hint": [
+        "backend/apply/domain/text.py",
+        "backend/apply/domain/companies.py",
+        "backend/apply/domain/roles.py",
+        "backend/tests/test_apply_domain_matching.py"
+      ]
+    },
+    {
+      "id": "T5",
+      "title": "Розпізнавати тип питання, країну та варіант відповіді німецькою й англійською",
+      "layer": "domain",
+      "deps": [
+        "T4"
+      ],
+      "acs": [
+        "AC-07",
+        "AC-08",
+        "AC-09",
+        "AC-32"
+      ],
+      "dod": "`test_apply_domain_questions.py` доводить: питання про дозвіл на роботу без країни не має відповіді, німецьке й англійське питання дають той самий тип і країну, а збережене «no» не вибирає «Yes, from now on».",
+      "files_hint": [
+        "backend/apply/domain/questions.py",
+        "backend/tests/test_apply_domain_questions.py"
+      ]
+    },
+    {
+      "id": "T6",
+      "title": "Зберігати налаштування, Verified Answer і Blocklist",
+      "layer": "infra",
+      "deps": [
+        "T1",
+        "T4"
+      ],
+      "acs": [
+        "AC-07",
+        "AC-15",
+        "AC-17",
+        "AC-18",
+        "AC-22",
+        "AC-25",
+        "AC-32"
+      ],
+      "dod": "`test_apply_repo_settings.py` доводить CRUD для кожної таблиці, відмову від дубліката без країни (але два факти дозволено), каскад формулювань і повну ізоляцію двох акаунтів.",
+      "files_hint": [
+        "backend/apply/repo_settings.py",
+        "backend/tests/test_apply_repo_settings.py"
+      ]
+    },
+    {
+      "id": "T7",
+      "title": "Зберігати пакети, Submission і рядок трекера",
+      "layer": "infra",
+      "deps": [
+        "T2",
+        "T3",
+        "T4"
+      ],
+      "acs": [
+        "AC-03",
+        "AC-20",
+        "AC-21",
+        "AC-22",
+        "AC-23",
+        "AC-26"
+      ],
+      "dod": "`test_apply_repo.py` доводить: заборонений перехід відхилено, повторне підтвердження не створює другого рядка трекера, пошук за 180 днів бачить подані, ручні та непідтверджені заявки, а чужий акаунт нічого не бачить.",
+      "files_hint": [
+        "backend/apply/repo.py",
+        "backend/tests/test_apply_repo.py"
+      ]
+    },
+    {
+      "id": "T8",
+      "title": "Створювати, перевіряти та видаляти незмінні копії",
+      "layer": "infra",
+      "deps": [
+        "T7"
+      ],
+      "acs": [
+        "AC-03",
+        "AC-05",
+        "AC-20",
+        "AC-31"
+      ],
+      "dod": "`test_apply_snapshots.py` доводить: зміна будь-якого поля змінює SHA-256, зміна Master CV не змінює копію, PDF не має tracer links, а видалення лишає тільки дозволені поля й не працює для активної Submission.",
+      "files_hint": [
+        "backend/apply/snapshots.py",
+        "backend/tests/test_apply_snapshots.py"
+      ]
+    },
+    {
+      "id": "T9",
+      "title": "Відкривати дії тільки для людини за PIN",
+      "layer": "ports",
+      "deps": [],
+      "acs": [
+        "AC-15",
+        "AC-22",
+        "AC-28",
+        "AC-33"
+      ],
+      "dod": "`test_apply_unlock.py` доводить: без PIN, з API-ключем, з токеном акаунту та через MCP дія отримує 403; правильний PIN діє 15 хв для одного акаунту й одного браузера; зміна PIN скасовує дозвіл; після помилок працює 429.",
+      "files_hint": [
+        "backend/accounts/auth.py",
+        "backend/accounts/context.py",
+        "backend/main.py",
+        "backend/api/apply_guard.py",
+        "backend/api/routes_apply_unlock.py",
+        "backend/api/routes_apply.py",
+        "backend/api/routes_apply_sending.py",
+        "backend/api/routes_apply_settings.py",
+        "backend/tests/test_apply_unlock.py"
+      ]
+    },
+    {
+      "id": "T10",
+      "title": "Закрити обхід PIN через API-ключ і через документи Application",
+      "layer": "ports",
+      "deps": [
+        "T2",
+        "T9"
+      ],
+      "acs": [
+        "AC-34"
+      ],
+      "dod": "`test_apply_pin_bypass.py` доводить: API-ключ, токен і MCP не змінюють PIN; JSON, preview, PDF і DOCX документа Application дають 403 без PIN; документи без Application працюють як раніше.",
+      "files_hint": [
+        "backend/api/routes_accounts.py",
+        "backend/api/routes_resumes.py",
+        "backend/api/routes_cover_letters.py",
+        "backend/api/apply_guard.py",
+        "backend/tests/test_apply_pin_bypass.py"
+      ]
+    },
+    {
+      "id": "T11",
+      "title": "Заборонити хмарний AI Provider під час підготовки",
+      "layer": "app",
+      "deps": [],
+      "acs": [
+        "AC-27"
+      ],
+      "dod": "`test_llm_local_only.py` доводить: у режимі local-only кожен хмарний провайдер і нелокальна адреса відхилені до мережевого виклику, резервний провайдер не викликано, а поза режимом поведінка не змінилася.",
+      "files_hint": [
+        "backend/analyzer/llm_client.py",
+        "backend/tests/test_llm_local_only.py"
+      ]
+    },
+    {
+      "id": "T12",
+      "title": "Перевіряти джерело кожного факту кодом",
+      "layer": "app",
+      "deps": [
+        "T3",
+        "T4"
+      ],
+      "acs": [
+        "AC-02",
+        "AC-13"
+      ],
+      "dod": "`test_apply_facts.py` доводить: вигадане число, компанія, посада, дата або інструмент не мають джерела, навіть коли модель назвала джерело, а перефразоване речення з тими самими фактами має.",
+      "files_hint": [
+        "backend/apply/facts.py",
+        "backend/tests/test_apply_facts.py"
+      ]
+    },
+    {
+      "id": "T13",
+      "title": "Визначати Employer Form і надійні джерела",
+      "layer": "app",
+      "deps": [
+        "T1",
+        "T4"
+      ],
+      "acs": [
+        "AC-11",
+        "AC-13",
+        "AC-19",
+        "AC-35",
+        "AC-36",
+        "AC-37"
+      ],
+      "dod": "`test_apply_sources.py` доводить: зміна CV або компанії скасовує підтвердження, новий Master CV скасовує попередній, вставлене посилання, імпорт, меню замість опису та непідтверджена компанія забороняють Unattended Mode, а посилання на job board відхилено.",
+      "files_hint": [
+        "backend/apply/sources.py",
+        "backend/scraper/_shared/link_kinds.py",
+        "backend/tests/test_apply_sources.py"
+      ]
+    },
+    {
+      "id": "T14",
+      "title": "Знаходити, підтверджувати та видаляти Verified Answer",
+      "layer": "app",
+      "deps": [
+        "T3",
+        "T5",
+        "T6",
+        "T7"
+      ],
+      "acs": [
+        "AC-02",
+        "AC-07",
+        "AC-08",
+        "AC-09",
+        "AC-32",
+        "AC-40"
+      ],
+      "dod": "`test_apply_answers.py` проходить усі гілки Flow 4: точне формулювання, нове формулювання, інша країна, країну не названо, минуло 90 днів, Open Answer, а також скасування черги після видалення відповіді.",
+      "files_hint": [
+        "backend/apply/answers.py",
+        "backend/tests/test_apply_answers.py"
+      ]
+    },
+    {
+      "id": "T15",
+      "title": "Створювати документи та чернетки тільки локальною моделлю",
+      "layer": "app",
+      "deps": [
+        "T11",
+        "T12"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-02",
+        "AC-08",
+        "AC-27",
+        "AC-28"
+      ],
+      "dod": "`test_apply_documents.py` з підробленою моделлю доводить: усі виклики мають режим local-only і prompt fence, чернетка з новим фактом отримує факт без джерела, а інструкції у вакансії не змінюють налаштувань.",
+      "files_hint": [
+        "backend/apply/documents.py",
+        "backend/tests/test_apply_documents.py"
+      ]
+    },
+    {
+      "id": "T16",
+      "title": "Керувати підготовкою Application від запиту до копії",
+      "layer": "app",
+      "deps": [
+        "T8",
+        "T13",
+        "T14",
+        "T15",
+        "T19"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-11",
+        "AC-19",
+        "AC-24",
+        "AC-27",
+        "AC-37",
+        "AC-39"
+      ],
+      "dod": "`test_apply_preparation.py` проходить усі гілки Flow 3, продовження після перезапуску та паузи, Handoff для системи без підтверджених умов і межу автоматичних повторів після `content_changed`.",
+      "files_hint": [
+        "backend/apply/preparation.py",
+        "backend/tests/test_apply_preparation.py"
+      ]
+    },
+    {
+      "id": "T17",
+      "title": "Перевіряти Approval і ставити Submission у чергу",
+      "layer": "app",
+      "deps": [
+        "T8",
+        "T12",
+        "T13",
+        "T14"
+      ],
+      "acs": [
+        "AC-02",
+        "AC-03",
+        "AC-04",
+        "AC-05",
+        "AC-06",
+        "AC-17",
+        "AC-18",
+        "AC-23"
+      ],
+      "dod": "`test_apply_approval.py` доводить: кожна причина з контракту `approveApplication` блокує Approval з правильним кодом, точний збіг із Blocklist неможливо підтвердити, а успішний Approval створює рівно одну Submission із хешем побаченої копії.",
+      "files_hint": [
+        "backend/apply/approval.py",
+        "backend/tests/test_apply_approval.py"
+      ]
+    },
+    {
+      "id": "T18",
+      "title": "Зупиняти, відновлювати та завершувати Submission рішенням Job Seeker",
+      "layer": "app",
+      "deps": [
+        "T6",
+        "T7"
+      ],
+      "acs": [
+        "AC-15",
+        "AC-16",
+        "AC-21",
+        "AC-26",
+        "AC-38"
+      ],
+      "dod": "`test_apply_sending.py` доводить: зупинка вимикає режим і скасовує тільки Submission без Approval, відновлення не вмикає режим, позначена помилка обнуляє Trial Run, ручна подача створює рядок трекера, а відмова після `clicking` неможлива.",
+      "files_hint": [
+        "backend/apply/sending.py",
+        "backend/tests/test_apply_sending.py"
+      ]
+    },
+    {
+      "id": "T19",
+      "title": "Описати контракт адаптера та читати форму Greenhouse",
+      "layer": "infra",
+      "deps": [
+        "T3"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-10",
+        "AC-24",
+        "AC-28",
+        "AC-39"
+      ],
+      "dod": "`test_apply_adapter_greenhouse_read.py` на збережених сторінках доводить: структура форми правильна, CAPTCHA, вхід, порожня або невідома сторінка дають свій код причини, а список дозволених для відправлення систем порожній.",
+      "files_hint": [
+        "backend/apply/adapters/__init__.py",
+        "backend/apply/adapters/base.py",
+        "backend/apply/adapters/greenhouse.py",
+        "backend/tests/fixtures/apply_forms/greenhouse/",
+        "backend/tests/test_apply_adapter_greenhouse_read.py"
+      ]
+    },
+    {
+      "id": "T20",
+      "title": "Заповнювати й відправляти форму Greenhouse",
+      "layer": "infra",
+      "deps": [
+        "T5",
+        "T19"
+      ],
+      "acs": [
+        "AC-03",
+        "AC-10",
+        "AC-24",
+        "AC-30",
+        "AC-39"
+      ],
+      "dod": "`test_apply_adapter_greenhouse_submit.py` на локальній формі доводить: сервер отримав точні байти PDF і відповіді, невідоме поле або відхилене значення зупиняє заповнення, а незрозуміла відповідь не є підтвердженням.",
+      "files_hint": [
+        "backend/apply/adapters/greenhouse.py",
+        "backend/tests/fixtures/apply_forms/greenhouse/",
+        "backend/tests/apply_form_server.py",
+        "backend/tests/test_apply_adapter_greenhouse_submit.py"
+      ]
+    },
+    {
+      "id": "T21",
+      "title": "Читати, заповнювати й відправляти форму Personio",
+      "layer": "infra",
+      "deps": [
+        "T20"
+      ],
+      "acs": [
+        "AC-03",
+        "AC-10",
+        "AC-24",
+        "AC-32",
+        "AC-39"
+      ],
+      "dod": "`test_apply_adapter_personio.py` проходить ті самі сценарії, що й для Greenhouse, на німецькій та англійській збережених сторінках.",
+      "files_hint": [
+        "backend/apply/adapters/personio.py",
+        "backend/apply/adapters/__init__.py",
+        "backend/tests/fixtures/apply_forms/personio/",
+        "backend/tests/test_apply_adapter_personio.py"
+      ]
+    },
+    {
+      "id": "T22",
+      "title": "Запустити цикл worker і читання форм",
+      "layer": "app",
+      "deps": [
+        "T7",
+        "T19"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-10",
+        "AC-15"
+      ],
+      "dod": "`test_apply_worker_loop.py` доводить: worker без блокування не змінює жодного рядка, форма після двох невдалих читань має `failed` з причиною, помилка одного рядка не зупиняє цикл, а сигнал зупинки закриває браузер.",
+      "files_hint": [
+        "backend/apply/worker.py",
+        "backend/apply/browser.py",
+        "backend/tests/test_apply_worker_loop.py"
+      ]
+    },
+    {
+      "id": "T23",
+      "title": "Виконувати Submission без повтору після натискання",
+      "layer": "app",
+      "deps": [
+        "T4",
+        "T6",
+        "T8",
+        "T20",
+        "T22"
+      ],
+      "acs": [
+        "AC-03",
+        "AC-05",
+        "AC-06",
+        "AC-10",
+        "AC-15",
+        "AC-17",
+        "AC-21",
+        "AC-30"
+      ],
+      "dod": "`test_apply_submit_run.py` перериває роботу на кожному кроці й доводить: форма отримала не більше ніж одну заявку, `clicking` після перезапуску стає `unconfirmed`, друга невдала спроба дає `failed`, а кожна перевірка перед стартом скасовує Submission із правильною причиною.",
+      "files_hint": [
+        "backend/apply/submit_run.py",
+        "backend/apply/worker.py",
+        "backend/tests/test_apply_submit_run.py"
+      ]
+    },
+    {
+      "id": "T24",
+      "title": "Вибирати й відправляти вакансії в Unattended Mode",
+      "layer": "app",
+      "deps": [
+        "T3",
+        "T13",
+        "T16",
+        "T17",
+        "T18",
+        "T23"
+      ],
+      "acs": [
+        "AC-12",
+        "AC-13",
+        "AC-14",
+        "AC-16",
+        "AC-17",
+        "AC-19",
+        "AC-25",
+        "AC-29",
+        "AC-36"
+      ],
+      "dod": "`test_apply_unattended.py` доводить: режим не вмикається після 19 підтверджених Submission і вмикається після 20, кожна невиконана умова лишає Application для Approval зі своєю причиною, ліміт рахує розпочаті Submission за берлінський день, а три невдачі вимикають режим.",
+      "files_hint": [
+        "backend/apply/unattended.py",
+        "backend/apply/worker.py",
+        "backend/tests/test_apply_unattended.py"
+      ]
+    },
+    {
+      "id": "T25",
+      "title": "Додати контейнер submitter",
+      "layer": "wiring",
+      "deps": [
+        "T22"
+      ],
+      "acs": [
+        "AC-15",
+        "AC-30"
+      ],
+      "dod": "`test_docker_compose.py` доводить: `submitter` не має `env_file`, портів і зайвих змінних, а зібраний локально контейнер запускає Chromium не від `root` та оновлює `last_seen_at`.",
+      "files_hint": [
+        "docker-compose.yml",
+        "Dockerfile.backend",
+        "backend/tests/test_docker_compose.py"
+      ]
+    },
+    {
+      "id": "T26",
+      "title": "Додати запуски за розкладом, сповіщення та щоденну звірку",
+      "layer": "wiring",
+      "deps": [
+        "T16",
+        "T24"
+      ],
+      "acs": [
+        "AC-10",
+        "AC-13",
+        "AC-16",
+        "AC-20",
+        "AC-21",
+        "AC-27",
+        "AC-29"
+      ],
+      "dod": "`test_apply_scheduler.py` доводить: кожен запуск працює для кожного акаунту окремо, повторна обробка результату не дублює сповіщення, текст не містить компанії, посади, посилання чи відповіді, а звірка знаходить Submission без копії.",
+      "files_hint": [
+        "backend/scheduler.py",
+        "backend/notifier/telegram.py",
+        "backend/apply/reconcile.py",
+        "backend/apply/notifications.py",
+        "backend/tests/test_apply_scheduler.py"
+      ]
+    },
+    {
+      "id": "T27",
+      "title": "Додати маршрути списку, створення, перегляду та чернетки Application",
+      "layer": "ports",
+      "deps": [
+        "T9",
+        "T16"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-08",
+        "AC-11",
+        "AC-14",
+        "AC-22",
+        "AC-24",
+        "AC-27",
+        "AC-37"
+      ],
+      "dod": "`test_apply_routes_applications.py` доводить: кожна відповідь збігається з `openapi.yaml`, чужий рядок дає 404, список на 500 записів не читає PDF, а повтор з тим самим ключем не створює нової роботи.",
+      "files_hint": [
+        "backend/api/routes_apply.py",
+        "backend/tests/test_apply_routes_applications.py"
+      ]
+    },
+    {
+      "id": "T28",
+      "title": "Додати маршрути рішень Job Seeker щодо Application",
+      "layer": "ports",
+      "deps": [
+        "T17",
+        "T18",
+        "T27"
+      ],
+      "acs": [
+        "AC-02",
+        "AC-03",
+        "AC-04",
+        "AC-05",
+        "AC-07",
+        "AC-17",
+        "AC-18",
+        "AC-20",
+        "AC-22",
+        "AC-23",
+        "AC-26",
+        "AC-28",
+        "AC-31",
+        "AC-33",
+        "AC-38"
+      ],
+      "dod": "`test_apply_routes_decisions.py` доводить: кожна операція без PIN і з API-ключем дає 403, чужий рядок дає 404, кожен код 409 і 422 збігається з контрактом, а завантажений PDF дорівнює байтам копії.",
+      "files_hint": [
+        "backend/api/routes_apply.py",
+        "backend/tests/test_apply_routes_decisions.py"
+      ]
+    },
+    {
+      "id": "T29",
+      "title": "Додати маршрути Submission, зупинки та Unattended Mode",
+      "layer": "ports",
+      "deps": [
+        "T9",
+        "T18",
+        "T24"
+      ],
+      "acs": [
+        "AC-12",
+        "AC-15",
+        "AC-16",
+        "AC-20",
+        "AC-21",
+        "AC-22",
+        "AC-25",
+        "AC-28",
+        "AC-33",
+        "AC-38"
+      ],
+      "dod": "`test_apply_routes_sending.py` доводить: зупинка працює без PIN, решта змін без PIN дає 403, значення поза 70–100 і 1–10 не збережено, `supported_ats` порожній до підтвердження умов, а відповіді збігаються з `openapi.yaml`.",
+      "files_hint": [
+        "backend/api/routes_apply_sending.py",
+        "backend/tests/test_apply_routes_sending.py"
+      ]
+    },
+    {
+      "id": "T30",
+      "title": "Додати маршрути Blocklist, Verified Answer і джерел",
+      "layer": "ports",
+      "deps": [
+        "T9",
+        "T13",
+        "T14"
+      ],
+      "acs": [
+        "AC-02",
+        "AC-07",
+        "AC-09",
+        "AC-17",
+        "AC-18",
+        "AC-22",
+        "AC-28",
+        "AC-32",
+        "AC-33",
+        "AC-35",
+        "AC-36",
+        "AC-40"
+      ],
+      "dod": "`test_apply_routes_settings.py` доводить: перегляд Blocklist і Verified Answer потребує PIN, застарілий `content_hash` відхилено, дублікати мають правильні коди, видалення відповіді скасовує чергу, а відповіді збігаються з `openapi.yaml`.",
+      "files_hint": [
+        "backend/api/routes_apply_settings.py",
+        "backend/tests/test_apply_routes_settings.py"
+      ]
+    },
+    {
+      "id": "T31",
+      "title": "Створити екран Application зі списком і вікном PIN",
+      "layer": "ui",
+      "deps": [
+        "T9"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-14",
+        "AC-27",
+        "AC-33"
+      ],
+      "dod": "`applyList.test.jsx` і `applyPin.test.jsx` доводять: список показує кожен стан і причину, 403 `apply.pin_required` відкриває вікно PIN і після успіху повторює дію, а `apply.pin_not_set` веде до встановлення PIN.",
+      "files_hint": [
+        "frontend/src/App.jsx",
+        "frontend/src/Shell.jsx",
+        "frontend/src/applyApi.js",
+        "frontend/src/screens/Apply.jsx",
+        "frontend/src/components/apply/PinUnlock.jsx",
+        "frontend/src/components/apply/ApplyList.jsx",
+        "frontend/src/__tests__/applyList.test.jsx",
+        "frontend/src/__tests__/applyPin.test.jsx"
+      ]
+    },
+    {
+      "id": "T32",
+      "title": "Показати Application для перевірки та Approval",
+      "layer": "ui",
+      "deps": [
+        "T28",
+        "T31"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-02",
+        "AC-04",
+        "AC-05",
+        "AC-07",
+        "AC-08",
+        "AC-17",
+        "AC-18",
+        "AC-19",
+        "AC-23",
+        "AC-24",
+        "AC-38"
+      ],
+      "dod": "`applyReview.test.jsx` доводить: чернетки моделі позначені, кожна причина блокування названа, Approval надсилає хеш показаної копії, а після `apply.snapshot_outdated` екран показує нову копію та не схвалює її сам.",
+      "files_hint": [
+        "frontend/src/screens/Apply.jsx",
+        "frontend/src/components/apply/ApplicationReview.jsx",
+        "frontend/src/components/apply/QuestionList.jsx",
+        "frontend/src/components/apply/FactList.jsx",
+        "frontend/src/components/apply/ApproveBar.jsx",
+        "frontend/src/__tests__/applyReview.test.jsx"
+      ]
+    },
+    {
+      "id": "T33",
+      "title": "Показати чергу, зупинку, запис і Handoff",
+      "layer": "ui",
+      "deps": [
+        "T29",
+        "T31"
+      ],
+      "acs": [
+        "AC-03",
+        "AC-06",
+        "AC-10",
+        "AC-15",
+        "AC-16",
+        "AC-20",
+        "AC-21",
+        "AC-26",
+        "AC-30",
+        "AC-31"
+      ],
+      "dod": "`applySending.test.jsx` доводить: зупинка не питає PIN, відновлення показує чергу перед підтвердженням, видалення копій попереджає про резервні копії, а `unconfirmed` пропонує тільки «надійшла» або «не надійшла».",
+      "files_hint": [
+        "frontend/src/screens/Apply.jsx",
+        "frontend/src/components/apply/SendingBar.jsx",
+        "frontend/src/components/apply/SubmissionQueue.jsx",
+        "frontend/src/components/apply/SubmissionRecord.jsx",
+        "frontend/src/components/apply/HandoffPanel.jsx",
+        "frontend/src/__tests__/applySending.test.jsx"
+      ]
+    },
+    {
+      "id": "T34",
+      "title": "Створити налаштування Blocklist, Verified Answer і джерел",
+      "layer": "ui",
+      "deps": [
+        "T30",
+        "T31"
+      ],
+      "acs": [
+        "AC-02",
+        "AC-07",
+        "AC-17",
+        "AC-18",
+        "AC-32",
+        "AC-35",
+        "AC-36",
+        "AC-40"
+      ],
+      "dod": "`applySettings.test.jsx` доводить: дані не показано до PIN, можна додати відповідь для нової країни, прострочена відповідь позначена, а видалення відповіді попереджає про скасування черги.",
+      "files_hint": [
+        "frontend/src/App.jsx",
+        "frontend/src/screens/ApplySettings.jsx",
+        "frontend/src/components/apply/BlocklistSettings.jsx",
+        "frontend/src/components/apply/AnswerSettings.jsx",
+        "frontend/src/components/apply/SourceSettings.jsx",
+        "frontend/src/__tests__/applySettings.test.jsx"
+      ]
+    },
+    {
+      "id": "T35",
+      "title": "Створити налаштування Unattended Mode і Send Limits",
+      "layer": "ui",
+      "deps": [
+        "T29",
+        "T34"
+      ],
+      "acs": [
+        "AC-12",
+        "AC-14",
+        "AC-16",
+        "AC-25",
+        "AC-38",
+        "AC-39"
+      ],
+      "dod": "`applyUnattended.test.jsx` доводить: режим заблоковано до 20 підтверджених Submission із числом, яке лишилося, жодна система спочатку не вибрана, а неправильне значення показує діапазон і не надсилається.",
+      "files_hint": [
+        "frontend/src/screens/ApplySettings.jsx",
+        "frontend/src/components/apply/UnattendedSettings.jsx",
+        "frontend/src/__tests__/applyUnattended.test.jsx"
+      ]
+    },
+    {
+      "id": "T36",
+      "title": "Додати вхід до Application з екранів Jobs, Companies і Persona",
+      "layer": "ui",
+      "deps": [
+        "T27",
+        "T30",
+        "T31"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-11",
+        "AC-32",
+        "AC-36",
+        "AC-37"
+      ],
+      "dod": "`applyEntry.test.jsx` доводить: вакансія з формою починає підготовку одним натисканням, вакансія з job board пропонує вставити посилання разом із роботодавцем або отримати Handoff, а наявна Application відкривається замість нової.",
+      "files_hint": [
+        "frontend/src/screens/JobFeed.jsx",
+        "frontend/src/screens/Companies.jsx",
+        "frontend/src/screens/Persona.jsx",
+        "frontend/src/components/apply/PrepareButton.jsx",
+        "frontend/src/__tests__/applyEntry.test.jsx"
+      ]
+    },
+    {
+      "id": "T37",
+      "title": "Зробити заповнення форм у розширенні точним для країни й варіанта",
+      "layer": "ports",
+      "deps": [],
+      "acs": [
+        "AC-09",
+        "AC-32"
+      ],
+      "dod": "`autofillMatch.test.js` і `test_autofill_schema.py` доводять: питання про дозвіл на роботу в Німеччині або без країни лишається порожнім, а «no» не вибирає «Yes, from now on».",
+      "files_hint": [
+        "backend/autofill_schema.py",
+        "extension/lib/autofill_match.js",
+        "extension/content_autofill_fill.js",
+        "backend/tests/test_autofill_schema.py",
+        "frontend/src/__tests__/autofillMatch.test.js"
+      ]
+    },
+    {
+      "id": "T38",
+      "title": "Перевірити чергу та зупинку на справжній PostgreSQL",
+      "layer": "tests",
+      "deps": [
+        "T23",
+        "T24"
+      ],
+      "acs": [
+        "AC-13",
+        "AC-15",
+        "AC-21",
+        "AC-30"
+      ],
+      "dod": "`test_apply_queue_pg.py` на PostgreSQL 16 доводить: два worker ніколи не виконують дві Submission одночасно, пауза ≥ 2 хв, нових Submission немає через ≤ 5 с після зупинки, а після збою в `clicking` локальна форма отримала рівно одну заявку.",
+      "files_hint": [
+        "backend/tests/integration/test_apply_queue_pg.py",
+        ".github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "T39",
+      "title": "Перевірити головні сценарії через UI і швидкість списку",
+      "layer": "tests",
+      "deps": [
+        "T10",
+        "T21",
+        "T25",
+        "T26",
+        "T32",
+        "T33",
+        "T35",
+        "T36"
+      ],
+      "acs": [
+        "AC-01",
+        "AC-03",
+        "AC-10",
+        "AC-15",
+        "AC-20",
+        "AC-22",
+        "AC-31",
+        "AC-33",
+        "AC-34"
+      ],
+      "dod": "`case_apply.py` проходить у `tests/e2e/run.sh apply`: локальна форма отримує саме схвалені байти, зупинка й Handoff працюють через UI, а p95 списку на 500 записах ≤ 1 с.",
+      "files_hint": [
+        "tests/e2e/case_apply.py",
+        "tests/e2e/README.md"
+      ]
+    },
+    {
+      "id": "T40",
+      "title": "Узгодити правові та проєктні документи з рішеннями",
+      "layer": "docs",
+      "deps": [],
+      "acs": [
+        "AC-28",
+        "AC-33",
+        "AC-34",
+        "AC-39"
+      ],
+      "dod": "Пошук `x-unresolved: OQ-03` та `OQ-04` в `openapi.yaml` нічого не знаходить, `openapi-spec-validator` проходить, кожен AC-01–AC-40 є в таблицях SAD §6 і звіту API, а Job Seeker затвердив новий текст `LEGAL_DISCLAIMER.md` §5.",
+      "files_hint": [
+        "LEGAL_DISCLAIMER.md",
+        "docs/GETTING-STARTED.md",
+        "docs/features/job-navigator/spec.md",
+        "docs/features/automatic-application/sad.md",
+        "docs/features/automatic-application/adr/0006-require-pin-unlock-for-human-only-commands.md",
+        "docs/features/automatic-application/contracts/openapi.yaml",
+        "docs/features/automatic-application/contracts/api-sync-report.md"
+      ]
+    }
+  ]
+}

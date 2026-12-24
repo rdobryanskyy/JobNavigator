@@ -209,7 +209,7 @@ C4Container
 
 ## 6. Runtime view
 
-Тут є два головні потоки. Етап `sequences` додає решту: Unattended Mode, зупинку, Handoff, нове питання та видалення копій.
+Тут є 12 потоків: два головні та десять, які показують решту user stories. Нові потоки мають узагальнених учасників. `<service>` — backend, `<service> worker` — окремий процес worker. Чергою є `<data-store>` (ADR-0002), тому `<message-bus>` немає. Позначка `persists …` показує запис даних для етапу `data-model`.
 
 **Critical flow 1: Application від підготовки до підтвердження**
 
@@ -284,6 +284,574 @@ sequenceDiagram
         Api->>Db: зберігає confirmed або failed
     end
 ```
+
+### Flow 3: Підготовка, яка чекає або закінчується Handoff (US-01, US-04)
+
+Показує AC-11, AC-19, AC-24, AC-27.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant W as <service> worker
+    participant D as <data-store>
+    participant F as <external-system> форма
+    participant A as <external-system> локальний AI
+
+    Note over U,S: Передумова: вакансія збережена, Master CV підтверджено
+    U->>UI: обирає вакансію
+    UI->>S: просить підготувати Application
+    S->>S: визначає канал подачі
+    S->>D: зберігає пакет
+    Note over S,D: persists ApplicationPackage (preparing)
+    opt вакансія має Employer Form
+        W->>D: бере запит на читання форми
+        W->>F: читає питання та згоди
+        F-->>W: структура форми
+        W->>D: зберігає структуру або причину, чому форму не прочитано
+        Note over W,D: persists form structure
+    end
+    S->>A: просить документи та чернетки
+    loop доки локальний AI недоступний (AC-27)
+        A--xS: немає відповіді
+        S->>D: ставить підготовку на паузу
+        Note over S,D: persists ApplicationPackage (paused)
+        S-->>UI: повідомляє про паузу
+        S->>A: перевіряє доступність знову
+        Note over S,A: хмарний AI Provider не використовується
+    end
+    A-->>S: тексти з посиланнями на джерела
+    alt канал не підтримується (AC-11) або форму не можна прочитати
+        S->>D: зберігає документи та причину Handoff
+        Note over S,D: persists ApplicationPackage (handoff)
+        S-->>UI: показує причину та готові документи
+    else форму прочитано
+        S->>S: залишає необов'язкові згоди порожніми (AC-24)
+        opt кінцевий роботодавець невідомий (AC-19)
+            S->>S: позначає, що потрібен Approval навіть в Unattended Mode
+        end
+        S->>D: зберігає незмінну копію
+        Note over S,D: persists PackageSnapshot, ApplicationPackage (ready або needs_input за потоком 4)
+        S-->>UI: показує документи, згоди та попередження
+        opt Job Seeker вибирає необов'язкову згоду (AC-24)
+            U->>UI: вмикає згоду для цієї Application
+            UI->>S: передає вибір
+            S->>D: зберігає нову копію
+            Note over S,D: persists PackageSnapshot
+        end
+    end
+    Note over U,D: Результат: Application готова до Approval або передана людині, персональні дані не залишили машину
+```
+
+### Flow 4: Нове питання або факт без джерела (US-03)
+
+Показує AC-02, AC-07, AC-08, AC-09, AC-32.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+    participant A as <external-system> локальний AI
+
+    Note over U,S: Передумова: форму прочитано, підготовка триває
+    loop для кожного питання форми
+        S->>D: шукає Verified Answer за формулюванням і країною
+        D-->>S: відповіді з країною та датою
+        alt формулювання збігається, країна та сама, строк чинний (AC-07, AC-32)
+            S->>S: використовує цю відповідь
+        else нове формулювання, ймовірна відповідь для тієї самої країни (AC-07)
+            S->>S: готує відповідь до одного підтвердження
+        else країна інша чи не названа (AC-09), минуло 90 днів або відповіді немає
+            S->>S: позначає питання без відповіді, здогадку не пропонує
+        else відкрите питання без Verified Answer (AC-08)
+            S->>A: просить чернетку без нових фактів
+            A-->>S: чернетка
+            S->>S: позначає її як текст моделі
+        end
+    end
+    S->>S: перевіряє джерело кожного факту (AC-02)
+    S->>D: зберігає перелік відкритих пунктів
+    Note over S,D: persists ApplicationPackage (needs_input або ready)
+    S-->>UI: показує відкриті пункти та чернетки
+    loop доки є відкриті пункти або зміни
+        alt Job Seeker відповідає або підтверджує формулювання
+            U->>UI: вводить PIN і відповідь
+            UI->>S: передає відповідь
+            S->>D: зберігає відповідь, країну, дату та формулювання
+            Note over S,D: persists VerifiedAnswer, AnswerPhrasing
+        else Job Seeker підтверджує факт без джерела (AC-02)
+            U->>UI: вводить PIN і підтверджує факт
+            UI->>S: передає підтвердження
+            S->>D: зберігає точний текст і дату
+            Note over S,D: persists VerifiedAnswer
+        else Job Seeker видаляє факт без джерела (AC-02)
+            U->>UI: видаляє факт
+            UI->>S: передає новий текст
+        else Job Seeker змінює чернетку Open Answer (AC-08)
+            U->>UI: змінює текст
+            UI->>S: передає текст тільки для цієї Application
+            opt окрема дія «зберегти як Verified Answer»
+                U->>UI: вводить PIN і зберігає
+                UI->>S: просить зберегти текст
+                S->>D: зберігає відповідь
+                Note over S,D: persists VerifiedAnswer, AnswerPhrasing
+            end
+        end
+        S->>S: перевіряє відповіді та джерела знову
+    end
+    S->>D: зберігає незмінну копію
+    Note over S,D: persists PackageSnapshot, ApplicationPackage (ready)
+    S-->>UI: показує Application, готову до Approval
+    opt Job Seeker переглядає збережені відповіді (AC-02)
+        U->>UI: вводить PIN і видаляє Verified Answer
+        UI->>S: просить видалити
+        S->>D: видаляє відповідь і її формулювання
+        Note over S,D: persists VerifiedAnswer (deleted)
+    end
+    Note over U,D: Результат: кожна Sensitive Answer і кожен факт мають джерело
+```
+
+### Flow 5: Handoff і ручне завершення (US-04)
+
+Показує AC-10, AC-26. Технічний збій (AC-30) і непідтверджений результат (AC-21) показує Critical flow 2.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant W as <service> worker
+    participant D as <data-store>
+    participant F as <external-system> форма
+    participant N as <external-system> сповіщення
+
+    Note over W,D: Передумова: Submission у черзі після Approval або в Unattended Mode
+    W->>D: бере Submission
+    Note over W,D: persists Submission (running)
+    W->>F: відкриває та заповнює форму
+    alt форма вимагає CAPTCHA чи входу
+        F-->>W: перешкода
+        W->>W: зупиняється, перешкоду не обходить
+    else структура або поле невідомі
+        F-->>W: невідомий елемент
+        W->>W: зупиняється, здогадку не робить
+    else форма відхиляє значення до натискання
+        F-->>W: помилка поля
+        W->>W: зупиняється, значення не змінює
+    else форма відхиляє значення після натискання
+        W->>D: зберігає позначку перед натисканням
+        Note over W,D: persists Submission (clicking)
+        W->>F: натискає «відправити»
+        F-->>W: чітка помилка поля, заявку не прийнято
+        W->>W: зупиняється, натискання не повторює
+    end
+    W->>D: зберігає код і текст причини
+    Note over W,D: persists Submission (handoff), ApplicationPackage (handoff)
+    S->>N: надсилає нейтральне сповіщення
+    U->>UI: вводить PIN і відкриває Handoff
+    UI->>S: просить пакет
+    S->>D: читає копію та причину
+    S-->>UI: показує причину, посилання на форму, документи й відповіді для копіювання
+    U->>F: завершує заявку сам
+    opt Job Seeker подав заявку (AC-26)
+        U->>UI: позначає Application як подану
+        UI->>S: передає позначку
+        S->>D: зберігає дату, документи та ручний спосіб відправлення
+        Note over S,D: persists ApplicationPackage (submitted), Application tracker row
+        S-->>UI: показує подану Application
+        Note over S,D: враховується в пошуку тієї самої посади, не входить до Trial Run
+    end
+    Note over U,D: Результат: вакансію не втрачено, система не робила повторної спроби
+```
+
+### Flow 6: Увімкнення Unattended Mode (US-05)
+
+Показує AC-12, AC-25.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,S: Передумова: Unattended Mode вимкнено
+    U->>UI: відкриває налаштування Unattended Mode
+    UI->>S: просить стан Trial Run
+    S->>D: рахує підтверджені Submission з Approval після останньої позначеної помилки
+    D-->>S: кількість
+    Note over S,D: Handoff, невдалі та непідтверджені Submission не рахуються
+    alt менше ніж 20 (AC-12)
+        S-->>UI: блокує ввімкнення та показує, скільки залишилося
+    else 20 або більше (AC-25)
+        S-->>UI: показує підтримувані системи, оцінку 80 і ліміт 5
+        Note over UI,S: спочатку жодна система не дозволена
+        U->>UI: дозволяє системи, вибирає межі, вводить PIN
+        UI->>S: просить увімкнути режим
+        S->>D: рахує Trial Run знову
+        alt жодної системи не дозволено
+            S-->>UI: відмовляє та просить дозволити хоча б одну
+        else оцінка поза 70–100 або ліміт поза 1–10
+            S-->>UI: показує дозволений діапазон, нічого не зберігає
+        else усі значення правильні
+            S->>D: зберігає межі, системи та час увімкнення
+            Note over S,D: persists SendLimits, AllowedSystem, UnattendedMode (on)
+            S-->>UI: показує, що режим увімкнено
+        end
+    end
+    opt Job Seeker змінює список систем пізніше
+        U->>UI: вводить PIN і змінює список
+        UI->>S: передає новий список
+        S->>D: зберігає список
+        Note over S,D: persists AllowedSystem
+        S-->>UI: показує новий список
+    end
+    Note over U,D: Результат: режим працює тільки після Trial Run і тільки для дозволених систем
+```
+
+### Flow 7: Запуск за розкладом в Unattended Mode (US-05)
+
+Показує AC-13, AC-14, AC-29, а також AC-06, AC-17 і AC-19 в Unattended Mode.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+    participant W as <service> worker
+    participant F as <external-system> форма
+    participant N as <external-system> сповіщення
+
+    Note over S,D: Запуск: розклад, Unattended Mode увімкнено
+    S->>D: шукає вакансії, знайдені після ввімкнення, з достатньою оцінкою та без збігу з Blocklist
+    S->>D: шукає Application, які чекають після вичерпання ліміту
+    D-->>S: список, вища оцінка перша
+    loop для кожної вакансії
+        S->>D: перевіряє ключ ідемпотентності, один пакет на вакансію
+        opt пакета ще немає
+            S->>D: створює пакет і готує його за потоками 3 і 4
+            Note over S,D: persists ApplicationPackage, PackageSnapshot
+        end
+        S->>D: перевіряє умови AC-13
+        alt роботодавець у Blocklist (AC-17)
+            S->>D: блокує відправлення та зберігає запис, який спрацював
+            Note over S,D: persists ApplicationPackage (block reason)
+        else вакансія закрита (AC-06)
+            S->>D: закриває Application
+            Note over S,D: persists ApplicationPackage (closed)
+        else інша умова не виконана, зокрема роботодавець невідомий (AC-14, AC-19)
+            S->>D: залишає для Approval і зберігає умову
+            Note over S,D: persists ApplicationPackage (condition reason)
+            S-->>UI: називає невиконану умову
+        else денний ліміт вичерпано (AC-29)
+            S->>D: залишає чекати на наступний день
+            Note over S,D: persists ApplicationPackage (ready, чекає на ліміт)
+            S-->>UI: показує чергу, Job Seeker може схвалити раніше
+        else усі умови виконано (AC-13)
+            S->>D: ставить Submission у чергу без Approval
+            Note over S,D: persists Submission (queued, unattended)
+        end
+    end
+    W->>D: бере Submission, перевіряє зупинку, режим, ліміт і паузу 2 хв
+    W->>D: зберігає початок спроби
+    Note over W,D: persists Submission (running), денний ліміт зменшено
+    W->>F: порівнює вакансію, питання та згоди з копією
+    alt вакансія закрита або щось змінилося
+        W->>D: скасовує Submission і зберігає причину
+        Note over W,D: persists Submission (cancelled), ApplicationPackage (closed або ready)
+    else без змін
+        W->>F: заповнює форму
+        Note over W,F: retry 1 раз до натискання, після натискання повтору немає
+        alt повтор вичерпано до натискання
+            W->>D: зберігає невдачу та Handoff
+            Note over W,D: persists Submission (failed), ApplicationPackage (handoff), це dead-letter
+        else форма заповнена
+            W->>D: перевіряє Blocklist знову та зберігає позначку
+            Note over W,D: persists Submission (clicking)
+            W->>F: натискає «відправити»
+            F-->>W: підтвердження, а без нього діє Critical flow 2
+            W->>D: зберігає результат
+            Note over W,D: persists Submission (confirmed), Application tracker row
+            S->>N: надсилає нейтральне сповіщення
+            S-->>UI: показує, кому та що відправлено
+            UI-->>U: показує запис
+        end
+    end
+    Note over U,D: Результат: кожна розпочата Submission зменшила ліміт дня за часом Німеччини
+```
+
+### Flow 8: Зупинка всіх відправлень і відновлення (US-06)
+
+Показує AC-15, а також AC-05 для старого Approval.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+    participant W as <service> worker
+    participant F as <external-system> форма
+
+    Note over U,W: Передумова: у черзі є Submission
+    U->>UI: натискає «зупинити все», PIN не потрібен
+    UI->>S: просить зупинити
+    S->>D: зберігає зупинку та вимикає Unattended Mode
+    Note over S,D: persists SendingControl (stopped), UnattendedMode (off)
+    S->>D: скасовує Submission без Approval, які ще не почалися
+    Note over S,D: persists Submission (cancelled), ApplicationPackage (ready)
+    S-->>UI: показує зупинку та Submission, яка вже виконується
+    W->>D: перевіряє зупинку перед кожним новим рядком
+    Note over W,D: нових Submission немає через 5 с або раніше
+    opt одна Submission уже виконується
+        W->>F: завершує її
+        W->>D: зберігає результат
+        Note over W,D: persists Submission (кінцевий стан)
+        S-->>UI: показує результат
+    end
+    U->>UI: вводить PIN і вибирає «відновити»
+    UI->>S: просить чергу
+    S->>D: читає схвалені Application
+    S-->>UI: показує чергу та позначає Approval, старіші за 72 години
+    opt Job Seeker прибирає Application з черги
+        U->>UI: прибирає Application
+        UI->>S: передає вибір
+        S->>D: скасовує її Submission
+        Note over S,D: persists Submission (cancelled), ApplicationPackage (ready)
+    end
+    U->>UI: підтверджує відновлення
+    UI->>S: просить продовжити
+    S->>D: знімає зупинку
+    Note over S,D: persists SendingControl (active)
+    W->>D: бере наступну Submission
+    alt Approval старіший за 72 години (AC-05)
+        W->>D: скасовує Submission і Approval
+        Note over W,D: persists Submission (cancelled), ApplicationPackage (ready)
+        S-->>UI: просить новий Approval
+    else Approval чинний
+        W->>F: відправляє за Critical flow 1
+    end
+    Note over U,D: Результат: Unattended Mode вимкнено, доки Job Seeker не ввімкне його сам
+```
+
+### Flow 9: Автоматична зупинка Unattended Mode (US-06)
+
+Показує AC-16.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant W as <service> worker
+    participant D as <data-store>
+    participant N as <external-system> сповіщення
+
+    Note over W,D: Передумова: Unattended Mode увімкнено
+    alt серія невдач
+        W->>D: зберігає результат Submission без Approval
+        Note over W,D: persists Submission (failed або unconfirmed)
+        W->>D: читає останні результати цього режиму
+        Note over W,D: Handoff з причин AC-10 не рахується і не перериває серію
+        opt три поспіль failed або unconfirmed
+            W->>D: вимикає режим разом із причиною
+            Note over W,D: persists UnattendedMode (off, reason)
+        end
+    else Job Seeker позначає помилку
+        U->>UI: вводить PIN і позначає Submission як помилкову
+        UI->>S: передає позначку
+        S->>D: зберігає позначку, вимикає режим і починає Trial Run з нуля
+        Note over S,D: persists Submission (marked error), UnattendedMode (off, reason)
+    end
+    opt режим вимкнено
+        S->>D: скасовує Submission без Approval, які ще не почалися
+        Note over S,D: persists Submission (cancelled), ApplicationPackage (ready)
+        S->>N: надсилає нейтральне сповіщення
+        S-->>UI: показує причину зупинки
+        W->>D: бере далі тільки Submission з Approval
+    end
+    Note over U,D: Результат: після позначеної помилки потрібні 20 нових підтверджених Submission
+```
+
+### Flow 10: Blocklist і поточний роботодавець (US-07)
+
+Показує AC-17, AC-18.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+    participant W as <service> worker
+
+    Note over U,S: Передумова: Application готова до Approval
+    U->>UI: вводить PIN і схвалює Application
+    UI->>S: передає Approval
+    S->>D: читає поточного роботодавця та Blocklist
+    opt роботодавця не вказано і його відсутність не підтверджено (AC-18)
+        S-->>UI: блокує Approval і просить указати роботодавця
+        alt Job Seeker має роботодавця
+            U->>UI: указує роботодавця та пов'язані компанії
+        else роботодавця немає
+            U->>UI: підтверджує, що його немає
+        end
+        UI->>S: передає відповідь
+        S->>D: зберігає відповідь
+        Note over S,D: persists CurrentEmployer, BlocklistEntry
+        U->>UI: схвалює Application знову
+        UI->>S: передає Approval
+    end
+    S->>S: порівнює назви без правової форми, країни та регістру
+    alt назва збігається (AC-17)
+        S-->>UI: блокує відправлення та показує запис Blocklist
+    else назва подібна на 80% або більше (AC-17)
+        S-->>UI: показує подібний запис і питає, чи це інша компанія
+        opt Job Seeker підтверджує іншу компанію
+            U->>UI: підтверджує
+            UI->>S: передає підтвердження
+            S->>D: зберігає підтвердження та ставить Submission у чергу
+            Note over S,D: persists CompanyConfirmation, Submission (queued)
+        end
+    else збігу немає
+        S->>D: ставить Submission у чергу
+        Note over S,D: persists Submission (queued)
+    end
+    opt Submission у черзі
+        W->>D: перевіряє Blocklist знову перед натисканням
+        alt новий запис збігається або подібний без підтвердження
+            W->>D: скасовує Submission і зберігає запис, який спрацював
+            Note over W,D: persists Submission (cancelled), ApplicationPackage (ready)
+            S-->>UI: показує запис Blocklist
+        else збігу немає
+            W->>D: продовжує за Critical flow 1
+        end
+    end
+    Note over U,D: Результат: компанія з Blocklist не отримує Application
+```
+
+### Flow 11: Перегляд і видалення запису (US-08)
+
+Показує AC-20, AC-22, AC-31.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,S: Передумова: Submission завершена
+    U->>UI: вводить PIN і відкриває Application
+    UI->>S: просить запис
+    S->>D: шукає запис тільки в акаунті Job Seeker
+    alt запис належить іншому акаунту (AC-22)
+        D-->>S: нічого не знайдено
+        S-->>UI: відповідає так само, як для запису, якого немає
+        Note over UI,S: те саме правило діє для Approval, зупинки та всіх налаштувань
+    else запис належить Job Seeker (AC-20)
+        D-->>S: незмінна копія та результат
+        S-->>UI: показує документи, відповіді, згоди, час, адресу форми, спосіб і результат
+        Note over S,D: зміни Master CV не змінюють копію
+        opt Job Seeker видаляє копії (AC-31)
+            U->>UI: просить видалити копії
+            UI-->>U: попереджає, що старі резервні копії бази ще містять дані
+            U->>UI: підтверджує
+            UI->>S: просить видалити
+            S->>D: видаляє документи, відповіді та тексти згод
+            Note over S,D: persists PackageSnapshot (purged), лишає компанію, посаду, дату й результат
+            S-->>UI: показує короткий запис
+        end
+    end
+    Note over U,D: Результат: пошук тієї самої посади працює і після видалення
+```
+
+### Flow 12: Та сама посада в іншій вакансії (US-09)
+
+Показує AC-23.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,S: Передумова: Application готова, Job Seeker або Unattended Mode хоче її відправити
+    UI->>S: передає Approval, або режим перевіряє умови
+    S->>D: шукає попередні заявки цієї компанії за 180 днів
+    Note over S,D: читає подані, ручні та непідтверджені, за компанією та датою
+    D-->>S: попередні заявки
+    S->>S: порівнює назви посад
+    alt публікації вже об'єднано в одну вакансію
+        S-->>UI: блокує другу Application
+    else назва посади подібна на 80% або більше
+        S-->>UI: показує попередню Application
+        alt Job Seeker підтверджує, що це інша посада
+            U->>UI: вводить PIN і підтверджує
+            UI->>S: передає підтвердження
+            S->>D: зберігає підтвердження та ставить Submission у чергу
+            Note over S,D: persists RoleConfirmation, Submission (queued)
+        else підтвердження немає
+            S->>D: залишає Application без відправлення
+            Note over S,D: persists ApplicationPackage (condition reason)
+        end
+    else подібної посади немає
+        S->>D: ставить Submission у чергу
+        Note over S,D: persists Submission (queued)
+    end
+    Note over U,D: Результат: роботодавець не отримує двох заявок на одну посаду без рішення Job Seeker
+```
+
+### Coverage
+
+| User story | Flows | Acceptance criteria |
+|---|---|---|
+| US-01 | Critical flow 1, Flow 3 | AC-01: Critical flow 1; AC-02: Flow 4; AC-24, AC-27: Flow 3; AC-35: передумова Critical flow 1 і Flow 3 |
+| US-02 | Critical flow 1, Critical flow 2 | AC-03, AC-04, AC-05, AC-06: Critical flow 1; AC-05 також Flow 8; AC-06 також Flow 7; AC-33: крок «вводить PIN» у кожному потоці з рішенням людини; AC-34: не є потоком |
+| US-03 | Flow 4 | AC-07, AC-08, AC-09, AC-32, AC-40: Flow 4 |
+| US-04 | Flow 3, Flow 5 | AC-10, AC-26: Flow 5; AC-11, AC-37, AC-39: Flow 3; AC-30: Critical flow 2 |
+| US-05 | Flow 6, Flow 7 | AC-12, AC-25: Flow 6; AC-13, AC-14, AC-29, AC-36: Flow 7 |
+| US-06 | Flow 8, Flow 9 | AC-15: Flow 8; AC-16: Flow 9; AC-28, AC-38: не є потоком |
+| US-07 | Flow 10 | AC-17, AC-18: Flow 10; AC-19: Flow 3, Flow 7 |
+| US-08 | Flow 11, Critical flow 2 | AC-20, AC-22, AC-31: Flow 11; AC-21: Critical flow 2 |
+| US-09 | Flow 12 | AC-23: Flow 12 |
+
+AC-28 не є потоком: модель повертає тільки текст, кроки у формі визначає код адаптера, а зміна налаштувань потребує PIN (ADR-0005, ADR-0006). Шляху від тексту сторінки до налаштувань немає.
+
+AC-34 не є потоком: це заборона для програм змінювати PIN і читати документи Application (ADR-0006). AC-38 не є потоком: це дві окремі команди людини, `withdrawApplication` і `disableUnattended`.
+
+**Доповнення до потоків (2026-12-23):**
+
+- **Flow 3, AC-37:** після `content_changed` розклад сам починає нову підготовку. Після 3 автоматичних підготовок система робить Handoff.
+- **Flow 3, AC-39:** форма системи, умови якої не підтверджено, веде до Handoff. Документи та відповіді готові.
+- **Flow 4, AC-40:** видалена або змінена Verified Answer скасовує Submission у черзі та її Approval. Submission, яка вже виконується, завершується.
+- **Flow 7, AC-36:** вакансія без підтвердженої кар'єрної сторінки компанії потребує Approval.
+
+### Flagged items
+
+Ці пункти потребують рішення поза етапом `sequences`.
+
+- **Для spec:** форма, яку не можна прочитати під час підготовки, одразу веде до Handoff (Flow 3). AC-10 описує тільки відправлення.
+- **Для spec:** чітка помилка поля після натискання веде до Handoff, а нечіткий результат лишається `unconfirmed` (Flow 5).
+- **Для spec:** зупинка скасовує Submission без Approval, які ще не почалися (Flow 8, Flow 9). AC-15 описує тільки схвалені Application.
+- **Закрито (AC-40):** видалена або змінена Verified Answer скасовує Approval і Submission у черзі (Flow 4).
+- **Для data-model:** §5 не має окремого стану для Application, яку блокує Blocklist або яка чекає на денний ліміт. Потоки зберігають причину разом зі станом `ready`.
+- **Для data-model:** нові записи, яких §5 не називає: прапорець зупинки акаунту, підтвердження іншої компанії та підтвердження іншої посади.
 
 ## 7. Deployment view
 
@@ -381,8 +949,8 @@ The ADR files are in `docs/features/automatic-application/adr/NNNN-*.md`.
 | Сторінка форми атакує Chromium у `submitter` | Medium | Окремий контейнер без `.env` і не від `root`; оновлювати Playwright | Tech Lead |
 | Open architectural decision: умови використання Greenhouse і Personio | Open question | Resolve before `sdd:tasks`; до підтвердження система дає тільки Handoff (spec §8) | Job Seeker |
 | Open architectural decision: частка форм із CAPTCHA або входом | Open question | Resolve before `sdd:implement` другого адаптера; німецьких Employer Form для вимірювання ще немає, тому строк зі spec §8 не виконано; виміряти на 30 вакансіях доданих роботодавців | Job Seeker |
-| Open architectural decision: PIN, підтвердження Master CV і компаній, отримання Employer Form та обмеження джерел для Unattended Mode ще не мають acceptance criteria у spec | Open question | Resolve before `sdd:tasks`; додати AC у spec, щоб задачі й тести мали джерело | Tech Lead |
-| Open architectural decision: оновити `LEGAL_DISCLAIMER.md` §5 і специфікацію job-navigator | Open question | Resolve before `sdd:implement`; `LEGAL_DISCLAIMER.md` — перед випуском Unattended Mode (spec §8) | Job Seeker |
+| PIN, підтвердження Master CV і компаній, отримання Employer Form та обмеження джерел для Unattended Mode | Closed | AC-33–AC-37 у spec (2026-12-23) | Tech Lead |
+| Open decision: затвердити `LEGAL_DISCLAIMER.md` §5 | Open question | Специфікацію job-navigator оновлено (T40). Чернетка тексту — `legal-disclaimer-draft.md`; Unattended Mode не випускати до затвердження | Job Seeker |
 
 **Accepted debt (acceptable in v1, plan to fix later):**
 - `submitter` і `backend` мають спільну роль бази, тому `submitter` може прочитати ключі AI Provider і токен Telegram з таблиці `settings`. Окрема роль з меншими правами — після першого випуску.

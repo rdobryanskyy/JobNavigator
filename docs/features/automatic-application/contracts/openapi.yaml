@@ -1,0 +1,2622 @@
+openapi: 3.1.0
+
+info:
+  title: automatic-application API
+  version: 0.1.0
+  description: |
+    Job Seeker вручну заповнює кожну Employer Form, і цей крок не додає цінності. Цей API
+    прибирає ручну роботу, але лишає контроль людині: система готує Application, Job Seeker
+    перевіряє та схвалює точний вміст, а система відправляє саме його. Після успішного Trial Run
+    Job Seeker може ввімкнути Unattended Mode у межах Send Limits (spec §1).
+
+    **Назви.** `/api/apply/applications/{id}` — це Application у значенні глосарія, тобто рядок
+    `application_packages`. Поле `package_id` посилається на неї. Поле `application_id` — рядок
+    наявного трекера `applications` (ADR-0009).
+
+    **Дії тільки для людини.** Операції з `x-requires-pin-unlock: true` потребують PIN акаунту:
+    `POST /api/apply/unlock` відкриває їх на 15 хв для цього браузера (ADR-0006). Запит з
+    `X-API-Key` або `X-Account-Token` отримує 403 `apply.human_only`, навіть якщо ключ правильний.
+
+    **Акаунти.** Рядок іншого акаунту дає ту саму відповідь 404, що й рядок, якого немає (AC-22).
+
+    **Помилки.** Маршрути цієї функції повертають `{code, message, details}`. Наявний middleware
+    відповідає раніше за маршрут і має форму `{detail}` (схема `MiddlewareError`).
+
+servers:
+  - url: http://localhost
+    description: Локальна інсталяція через Caddy
+  - url: http://localhost:8000
+    description: Backend напряму
+
+# Реальна автентифікація репозиторію (backend/main.py, backend/accounts/auth.py), а не BearerAuth.
+# Підстава: ADR-0006, SAD §8. Операції тільки для людини приймають лише cookie.
+security:
+  - SessionCookie: []
+    AccountCookie: []
+  - ApiKey: []
+    AccountToken: []
+
+tags:
+  - name: unlock
+    description: PIN для дій тільки для людини (ADR-0006)
+  - name: applications
+    description: Підготовка, перевірка, Approval і Handoff (US-01, US-02, US-03, US-04, US-09)
+  - name: submissions
+    description: Черга, результат і точний запис відправленого (US-02, US-06, US-08)
+  - name: sending
+    description: Зупинка та відновлення відправлень (US-06)
+  - name: unattended
+    description: Unattended Mode, Trial Run і Send Limits (US-05)
+  - name: blocklist
+    description: Blocklist і поточний роботодавець (US-07)
+  - name: verified-answers
+    description: Verified Answer (US-03)
+  - name: sources
+    description: Підтвердження Master CV і компаній як надійних джерел (ADR-0006, ADR-0008)
+
+paths:
+
+  # ── PIN ──────────────────────────────────────────────────────────────────────
+  /api/apply/unlock:
+    get:
+      operationId: getUnlock
+      tags: [unlock]
+      summary: Стан PIN у цьому браузері
+      description: Показує, чи встановлено PIN і до якого часу відкрито дії тільки для людини.
+      responses:
+        "200":
+          description: Стан PIN
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnlockState" }
+              example: { has_pin: true, unlocked_until: null }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      operationId: unlockWithPin
+      tags: [unlock]
+      summary: Відкрити дії тільки для людини на 15 хв
+      description: |
+        Приймає тільки PIN поточного акаунту. PIN власника інсталяції не відкриває дії іншого
+        акаунту, бо ці дозволи має тільки власник акаунту (spec §6.1). Дозвіл зберігається в cookie
+        `jn_account` і в пам'яті сервера, тому перезапуск backend або зміна PIN скасовує його.
+        Ліміт спроб такий самий, як у `/api/auth/switch`.
+      security:
+        - SessionCookie: []
+          AccountCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UnlockRequest" }
+            example: { pin: "0000" }
+      responses:
+        "200":
+          description: Дії відкрито
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnlockState" }
+              example: { has_pin: true, unlocked_until: "2026-12-23T10:15:00Z" }
+        "401":
+          description: Неправильний PIN (`apply.wrong_pin`) або немає сесії (`MiddlewareError`)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Error"
+                  - $ref: "#/components/schemas/MiddlewareError"
+              example: { code: apply.wrong_pin, message: "Неправильний PIN.", details: { tries_left: 4 } }
+        "403":
+          description: PIN ще не встановлено або запит надійшов не з браузера
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                pin_not_set:
+                  value: { code: apply.pin_not_set, message: "Спочатку встановіть PIN акаунту." }
+                human_only:
+                  value: { code: apply.human_only, message: "Цю дію може виконати тільки людина в dashboard." }
+        "429":
+          description: Забагато неправильних спроб
+          headers:
+            Retry-After:
+              description: Секунди до наступної спроби
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.pin_cooldown, message: "Забагато спроб. Спробуйте пізніше." }
+
+  # ── Applications ─────────────────────────────────────────────────────────────
+  /api/apply/applications:
+    get:
+      operationId: listApplications
+      tags: [applications]
+      summary: Список Application
+      description: |
+        US-01, US-04, US-05. Найновіші зміни перші. PIN не потрібен, тому список не містить
+        відповідей, документів і `reason_detail`. Ціль: p95 ≤ 1 с для 500 записів (spec §6).
+        Якщо дії не відкрито PIN, причини, які розкривають Blocklist, мають значення `hidden`.
+      parameters:
+        - name: status
+          in: query
+          description: Один або кілька станів через кому
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/ApplicationStatus" }
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сторінка списку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationPage" }
+              example:
+                items:
+                  - id: "00000000-0000-4000-8000-000000000020"
+                    job_id: "00000000-0000-4000-8000-000000000010"
+                    company: "Example GmbH"
+                    title: "Technical Lead"
+                    origin: "manual"
+                    status: "ready"
+                    reason_code: null
+                    ats: "greenhouse"
+                    submitted_at: null
+                    submitted_via: null
+                    copies_purged_at: null
+                    created_at: "2026-12-23T08:00:00Z"
+                    updated_at: "2026-12-23T08:04:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+    post:
+      operationId: createApplication
+      tags: [applications]
+      summary: Підготувати Application для вакансії
+      description: |
+        US-01, AC-01, AC-11. Створює пакет і запит на читання форми; підготовка триває у фоні.
+        Одна вакансія має один пакет: якщо він уже є, відповідь — 200 з наявним пакетом без змін.
+
+        Для вакансії з job board передайте `form_url` разом із `company`. Без посилання на форму
+        система готує документи та робить Handoff з причиною `channel_unsupported` (AC-11).
+        Якщо локальний AI Provider недоступний, стан стає `paused` (AC-27).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApplicationCreate" }
+            example:
+              job_id: "00000000-0000-4000-8000-000000000010"
+              form_url: "https://jobs.example.test/apply/1"
+              company: "Example GmbH"
+      responses:
+        "200":
+          description: Пакет для цієї вакансії вже є
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationSummary" }
+              examples:
+                existing: { $ref: "#/components/examples/ApplicationSummary" }
+        "202":
+          description: Підготовку розпочато
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationSummary" }
+              examples:
+                preparing: { $ref: "#/components/examples/ApplicationPreparing" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: Вакансії немає в цьому акаунті
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: job.not_found, message: "Вакансію не знайдено." }
+        "409":
+          description: Немає підтвердженого Master CV або на цю вакансію вже подано заявку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                master_cv_not_confirmed:
+                  value: { code: apply.master_cv_not_confirmed, message: "Підтвердьте Master CV." }
+                already_applied:
+                  value: { code: apply.already_applied, message: "На цю вакансію вже подано заявку." }
+        "422":
+          description: Посилання на форму не підходить або бракує назви роботодавця
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                idempotency_key_reused:
+                  value: { code: apply.invalid_value, message: "Цей `Idempotency-Key` уже має інший запит.", details: { field: Idempotency-Key } }
+                form_url_not_allowed:
+                  value: { code: apply.form_url_not_allowed, message: "Посилання має вести на публічну Employer Form, а не на job board." }
+                invalid_value:
+                  value: { code: apply.invalid_value, message: "Вкажіть роботодавця.", details: { field: company } }
+
+  /api/apply/applications/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+    get:
+      operationId: getApplication
+      tags: [applications]
+      summary: Application з відповідями, згодами та джерелами
+      description: |
+        US-01, US-04, US-08; AC-01, AC-10, AC-19, AC-20, AC-24. Для `handoff` ця сама відповідь є
+        пакетом Handoff: причина, посилання на форму, документи й відповіді для копіювання.
+        `company: null` означає, що роботодавець невідомий і потрібен Approval (AC-19).
+      x-requires-pin-unlock: true
+      security: &human
+        - SessionCookie: []
+          AccountCookie: []
+      responses:
+        "200":
+          description: Application
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationDetail" }
+              examples:
+                ready: { $ref: "#/components/examples/ApplicationDetail" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/ApplicationNotFound" }
+    patch:
+      operationId: updateApplicationDraft
+      tags: [applications]
+      summary: Змінити чернетки, вибір згод або твердження
+      description: |
+        US-01, US-03; AC-02, AC-08, AC-24. Діє тільки для цієї Application і не створює Verified
+        Answer. Дозволено у станах `needs_input` і `ready`. Кожна зміна створює нову копію, тому
+        попередній `sha256` більше не можна схвалити. PIN не потрібен (ADR-0006), тому відповідь не
+        містить приватного вмісту.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApplicationDraftUpdate" }
+            example:
+              open_answers:
+                - { question_id: q3, value: "Test answer" }
+              consents:
+                - { consent_id: c2, accepted: true }
+              fact_edits:
+                - { fact_id: f7, new_text: null }
+      responses:
+        "200":
+          description: Зміни збережено, відповіді та джерела перевірено знову
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationSummary" }
+              examples:
+                updated: { $ref: "#/components/examples/ApplicationSummary" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ApplicationNotFound" }
+        "409": { $ref: "#/components/responses/InvalidState" }
+        "422":
+          description: Невідомий елемент або питання, яке потребує Verified Answer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                verified_answer_required:
+                  value: { code: apply.verified_answer_required, message: "Ця відповідь має бути Verified Answer.", details: { question_id: q1 } }
+                invalid_value:
+                  value: { code: apply.invalid_value, message: "Невідома згода.", details: { field: consents } }
+        "503": { $ref: "#/components/responses/CopyFailed" }
+
+
+  /api/apply/applications/{id}/prepare:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+    post:
+      operationId: prepareApplicationAgain
+      tags: [applications]
+      summary: Підготувати Application знову
+      description: |
+        US-01, US-04. Для Handoff через канал, до якого Job Seeker пізніше знайшов посилання на
+        Employer Form, або для нової спроби. Дозволено у станах `needs_input`, `ready`, `handoff` і
+        `withdrawn`. Коли змінилася вакансія або форма, система починає підготовку сама, і цей
+        виклик не потрібен.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApplicationPrepare" }
+            example: { form_url: "https://jobs.example.test/apply/1", company: "Example GmbH" }
+      responses:
+        "202":
+          description: Підготовку розпочато
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationSummary" }
+              examples:
+                preparing: { $ref: "#/components/examples/ApplicationPreparing" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ApplicationNotFound" }
+        "409":
+          description: Стан не дозволяє підготовку або Master CV не підтверджено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                invalid_state:
+                  value: { code: apply.invalid_state, message: "Поточний стан не дозволяє цю дію.", details: { status: submitted } }
+                master_cv_not_confirmed:
+                  value: { code: apply.master_cv_not_confirmed, message: "Підтвердьте Master CV." }
+        "422":
+          description: Посилання на форму не підходить або `Idempotency-Key` має інший запит
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                form_url_not_allowed:
+                  value: { code: apply.form_url_not_allowed, message: "Посилання має вести на публічну Employer Form, а не на job board." }
+                idempotency_key_reused:
+                  value: { code: apply.invalid_value, message: "Цей `Idempotency-Key` уже має інший запит.", details: { field: Idempotency-Key } }
+
+  /api/apply/applications/{id}/approval:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+    post:
+      operationId: approveApplication
+      tags: [applications]
+      summary: Схвалити точний вміст і поставити Submission у чергу
+      description: |
+        US-02, US-07, US-09; AC-02, AC-03, AC-04, AC-05, AC-17, AC-18, AC-23. Approval стосується
+        тільки копії з переданим `snapshot_sha256` і діє 72 години.
+
+        Якщо відповідь — `apply.company_similar` або `apply.role_similar`, повторіть запит з
+        підтвердженням і новим `Idempotency-Key`. Система зберігає підтвердження та Submission в
+        одній транзакції (Flow 10, Flow 12).
+
+        Підтвердження не допомагає для точного збігу з Blocklist. Якщо відправлення зупинено,
+        Submission чекає в черзі до відновлення.
+      x-requires-pin-unlock: true
+      security: *human
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalRequest" }
+            example:
+              snapshot_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+              different_company_entry_ids: []
+              different_role_from: []
+      responses:
+        "202":
+          description: Submission у черзі
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionSummary" }
+              examples:
+                queued: { $ref: "#/components/examples/SubmissionQueued" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/ApplicationNotFound" }
+        "409":
+          description: Вміст, стан, Blocklist або попередня заявка не дозволяє Approval
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                snapshot_outdated:
+                  summary: Job Seeker бачив не поточну копію (AC-05)
+                  value: { code: apply.snapshot_outdated, message: "Вміст змінився. Перевірте його знову." }
+                invalid_state:
+                  value: { code: apply.invalid_state, message: "Поточний стан не дозволяє цю дію.", details: { status: preparing } }
+                vacancy_closed:
+                  summary: AC-06
+                  value: { code: apply.vacancy_closed, message: "Роботодавець закрив вакансію." }
+                submission_exists:
+                  summary: Активна, непідтверджена або підтверджена Submission (AC-21)
+                  value: { code: apply.submission_exists, message: "Ця Application уже має Submission.", details: { submission_id: "00000000-0000-4000-8000-000000000030" } }
+                already_applied:
+                  summary: Публікації об'єднано в одну вакансію (AC-23)
+                  value: { code: apply.already_applied, message: "На цю вакансію вже подано заявку." }
+                blocklist_match:
+                  summary: Точний збіг (AC-17)
+                  value: { code: apply.blocklist_match, message: "Компанія у Blocklist.", details: { entries: [ { id: "00000000-0000-4000-8000-000000000040", name: "Example GmbH" } ] } }
+                company_similar:
+                  summary: Подібність ≥ 80% (AC-17)
+                  value: { code: apply.company_similar, message: "Назва подібна до запису Blocklist. Це інша компанія?", details: { entries: [ { id: "00000000-0000-4000-8000-000000000040", name: "Example GmbH" } ] } }
+                role_similar:
+                  summary: Подібна посада за 180 днів (AC-23)
+                  value: { code: apply.role_similar, message: "Ви вже подавали схожу посаду цій компанії. Це інша посада?", details: { previous: [ { package_id: "00000000-0000-4000-8000-000000000021", application_id: null, title: "Technical Lead", submitted_at: "2026-11-01T09:00:00Z" } ] } }
+        "422":
+          description: Application неповна
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                idempotency_key_reused:
+                  value: { code: apply.invalid_value, message: "Цей `Idempotency-Key` уже має інший запит.", details: { field: Idempotency-Key } }
+                incomplete:
+                  summary: Бракує документа або відповіді (AC-04)
+                  value: { code: apply.incomplete, message: "Application неповна.", details: { open_items: [ { kind: answer_missing, ref_id: q1 } ] } }
+                fact_without_source:
+                  summary: Факт без джерела (AC-02)
+                  value: { code: apply.fact_without_source, message: "Факт не має джерела.", details: { facts: [ { fact_id: f7, text: "Test fact" } ] } }
+                current_employer_missing:
+                  summary: Поточного роботодавця не вказано (AC-18)
+                  value: { code: apply.current_employer_missing, message: "Укажіть поточного роботодавця або підтвердьте, що його немає." }
+
+  /api/apply/applications/{id}/questions/{question_id}/answer:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+      - name: question_id
+        in: path
+        required: true
+        description: Ідентифікатор питання в `ApplicationDetail.questions`
+        schema: { type: string }
+    post:
+      operationId: answerQuestion
+      tags: [applications]
+      summary: Відповісти на питання та зберегти Verified Answer
+      description: |
+        US-03; AC-07, AC-08, AC-09, AC-32. Один із двох варіантів: нова відповідь або
+        підтвердження ймовірної Verified Answer. Система зберігає також формулювання, тому не
+        питає знову. Виняток: формулювання питання про дозвіл на роботу без назви країни не
+        зберігається (AC-09). Цей виклик також зберігає Open Answer як Verified Answer (AC-08).
+
+        Якщо відповідь для цього типу та країни вже є, вона отримує нове значення. Тоді діє
+        правило скасування з `updateVerifiedAnswer`.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QuestionAnswer" }
+            examples:
+              new_answer:
+                value: { kind: work_permit, country: DE, value: "yes" }
+              confirm_existing:
+                value: { verified_answer_id: "00000000-0000-4000-8000-000000000050" }
+      responses:
+        "200":
+          description: Відповідь збережено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationDetail" }
+              examples:
+                updated: { $ref: "#/components/examples/ApplicationDetail" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404":
+          description: Application, питання або Verified Answer не знайдено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                application_not_found:
+                  value: { code: apply.application_not_found, message: "Application не знайдено." }
+                question_not_found:
+                  value: { code: apply.question_not_found, message: "Питання не знайдено." }
+                answer_not_found:
+                  value: { code: apply.answer_not_found, message: "Verified Answer не знайдено." }
+        "409": { $ref: "#/components/responses/InvalidState" }
+        "422":
+          description: Країна не збігається або значення не підходить
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                country_mismatch:
+                  value: { code: apply.country_mismatch, message: "Відповідь стосується іншої країни.", details: { question_country: DE, answer_country: US } }
+                invalid_value:
+                  value: { code: apply.invalid_value, message: "Укажіть країну.", details: { field: country } }
+        "503": { $ref: "#/components/responses/CopyFailed" }
+
+
+  /api/apply/applications/{id}/facts/{fact_id}/confirmation:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+      - name: fact_id
+        in: path
+        required: true
+        description: Ідентифікатор факту в `ApplicationDetail.facts`
+        schema: { type: string }
+    post:
+      operationId: confirmFact
+      tags: [applications]
+      summary: Підтвердити факт без джерела
+      description: |
+        US-01, AC-02. Факт стає Verified Answer типу `fact` з точним текстом і датою. Щоб видалити
+        факт, використайте `updateApplicationDraft` з `new_text: null`.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FactConfirmation" }
+            example: { text: "Test fact" }
+      responses:
+        "200":
+          description: Факт підтверджено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationDetail" }
+              examples:
+                updated: { $ref: "#/components/examples/ApplicationDetail" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404":
+          description: Application або факт не знайдено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.fact_not_found, message: "Факт не знайдено." }
+        "409":
+          description: Стан не дозволяє дію або текст факту вже інший
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.fact_changed, message: "Текст факту змінився. Перевірте його знову." }
+        "503": { $ref: "#/components/responses/CopyFailed" }
+
+
+  /api/apply/applications/{id}/withdraw:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+    post:
+      operationId: withdrawApplication
+      tags: [applications]
+      summary: Відмовитися від Application
+      description: |
+        US-02, US-06; стан `withdrawn` із SAD §5. Submission у черзі отримує `cancelled`. Після
+        натискання «відправити» відмовитися неможливо (AC-38).
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Application має стан `withdrawn`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationSummary" }
+              examples:
+                withdrawn: { $ref: "#/components/examples/ApplicationWithdrawn" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/ApplicationNotFound" }
+        "409": { $ref: "#/components/responses/InvalidState" }
+
+  /api/apply/applications/{id}/manual-submission:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+    post:
+      operationId: markSubmittedManually
+      tags: [applications]
+      summary: Позначити Handoff як подану заявку
+      description: |
+        US-04, AC-26. Дозволено тільки у стані `handoff`. Зберігає дату, документи та спосіб
+        `manual` і створює рядок трекера. Заявка враховується в пошуку тієї самої посади, але не
+        входить до Trial Run.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ManualSubmission" }
+            example: { submitted_at: "2026-12-23T09:30:00Z" }
+      responses:
+        "200":
+          description: Application подано
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationSummary" }
+              examples:
+                submitted: { $ref: "#/components/examples/ApplicationManual" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/ApplicationNotFound" }
+        "409": { $ref: "#/components/responses/InvalidState" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+
+  /api/apply/applications/{id}/copies:
+    parameters:
+      - $ref: "#/components/parameters/ApplicationId"
+    delete:
+      operationId: deleteApplicationCopies
+      tags: [applications]
+      summary: Видалити копії документів, відповіді та згоди
+      description: |
+        US-08, AC-31. Видаляє всі копії, а також Tailored CV і Cover Letter цього пакета. Лишаються
+        компанія, посада, дати, спосіб і результат. Дію неможливо скасувати. Старі резервні копії
+        бази ще містять ці дані (SAD §11). Повторний виклик повертає той самий результат.
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Копії видалено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplicationSummary" }
+              examples:
+                purged: { $ref: "#/components/examples/ApplicationPurged" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/ApplicationNotFound" }
+        "409":
+          description: Submission у черзі або виконується
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.submission_active, message: "Дочекайтеся завершення Submission." }
+
+  /api/apply/snapshots/{snapshot_id}/documents/{document}:
+    get:
+      operationId: getSnapshotDocument
+      tags: [applications]
+      summary: PDF з незмінної копії
+      description: |
+        US-01, US-04, US-08; AC-01, AC-10, AC-20. Повертає саме ті байти, які схвалює Job Seeker і
+        отримує роботодавець (ADR-0003). PDF не містить tracer links.
+      x-requires-pin-unlock: true
+      security: *human
+      parameters:
+        - name: snapshot_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+          example: "00000000-0000-4000-8000-000000000060"
+        - name: document
+          in: path
+          required: true
+          schema: { type: string, enum: [cv, cover-letter] }
+          example: cv
+      responses:
+        "200":
+          description: PDF
+          headers:
+            Cache-Control:
+              description: Завжди `no-store`
+              schema: { type: string, const: no-store }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+              example: "%PDF-1.7 (бінарний вміст)"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404":
+          description: Копії або документа немає
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.document_not_found, message: "Документ не знайдено." }
+
+  # ── Submissions ──────────────────────────────────────────────────────────────
+  /api/apply/submissions:
+    get:
+      operationId: listSubmissions
+      tags: [submissions]
+      summary: Черга та історія Submission
+      description: |
+        US-06, US-08; AC-15. Екран «відновити» читає чергу з `status=queued` і показує Approval,
+        старіші за 72 години. PIN не потрібен, тому відповідь не містить вмісту Application.
+      parameters:
+        - name: status
+          in: query
+          description: Один або кілька станів через кому
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/SubmissionStatus" }
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сторінка списку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionPage" }
+              example:
+                items:
+                  - id: "00000000-0000-4000-8000-000000000030"
+                    package_id: "00000000-0000-4000-8000-000000000020"
+                    company: "Example GmbH"
+                    title: "Technical Lead"
+                    mode: "approval"
+                    status: "queued"
+                    attempt: 0
+                    reason_code: null
+                    approved_at: "2026-12-23T09:00:00Z"
+                    approval_expires_at: "2026-12-26T09:00:00Z"
+                    created_at: "2026-12-23T09:00:00Z"
+                    started_at: null
+                    clicked_at: null
+                    finished_at: null
+                    resolved_at: null
+                    marked_error_at: null
+                has_next: false
+                has_prev: false
+                next_cursor: null
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+
+  /api/apply/submissions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SubmissionId"
+    get:
+      operationId: getSubmission
+      tags: [submissions]
+      summary: Точний запис відправленого
+      description: |
+        US-08, AC-20. Вміст береться з копії, тому пізніші зміни Master CV його не змінюють. Після
+        видалення копій `content` дорівнює null (AC-31).
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Запис Submission
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionDetail" }
+              examples:
+                confirmed: { $ref: "#/components/examples/SubmissionDetail" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/SubmissionNotFound" }
+
+  /api/apply/submissions/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/SubmissionId"
+    post:
+      operationId: cancelSubmission
+      tags: [submissions]
+      summary: Прибрати Application з черги
+      description: |
+        US-06, AC-15. Дозволено тільки у стані `queued`. Скасовує також Approval; Application
+        повертається до `ready`.
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Submission скасовано
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionSummary" }
+              examples:
+                cancelled: { $ref: "#/components/examples/SubmissionCancelled" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/SubmissionNotFound" }
+        "409": { $ref: "#/components/responses/InvalidState" }
+
+  /api/apply/submissions/{id}/result:
+    parameters:
+      - $ref: "#/components/parameters/SubmissionId"
+    post:
+      operationId: resolveSubmission
+      tags: [submissions]
+      summary: Указати фактичний результат
+      description: |
+        US-08, AC-21. Дозволено тільки у стані `unconfirmed`. `received: true` дає `confirmed`,
+        створює рядок трекера і враховується в Trial Run (AC-12). `received: false` дає `failed`, а
+        Application повертається до `ready`, щоб Job Seeker міг схвалити нову Submission.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubmissionResult" }
+            example: { received: true }
+      responses:
+        "200":
+          description: Результат збережено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionSummary" }
+              examples:
+                confirmed: { $ref: "#/components/examples/SubmissionConfirmed" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/SubmissionNotFound" }
+        "409": { $ref: "#/components/responses/InvalidState" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+
+  /api/apply/submissions/{id}/error-mark:
+    parameters:
+      - $ref: "#/components/parameters/SubmissionId"
+    post:
+      operationId: markSubmissionError
+      tags: [submissions]
+      summary: Позначити Submission як помилкову
+      description: |
+        US-06; AC-12, AC-16. Вимикає Unattended Mode, скасовує Submission без Approval, які ще не
+        почалися, і починає Trial Run з нуля. Дозволено у станах `confirmed`, `unconfirmed` і
+        `failed`. Повторна позначка нічого не змінює.
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Позначку збережено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionSummary" }
+              examples:
+                marked: { $ref: "#/components/examples/SubmissionMarkedError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/SubmissionNotFound" }
+        "409": { $ref: "#/components/responses/InvalidState" }
+
+  # ── Sending control ──────────────────────────────────────────────────────────
+  /api/apply/sending:
+    get:
+      operationId: getSending
+      tags: [sending]
+      summary: Стан відправлення
+      description: |
+        US-06, AC-15. Показує зупинку, Submission, яка виконується, розмір черги та активність
+        worker. Dashboard попереджає, якщо `worker_last_seen_at` старіший за 60 с (SAD §7).
+      responses:
+        "200":
+          description: Стан відправлення
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SendingState" }
+              examples:
+                active: { $ref: "#/components/examples/SendingActive" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/apply/sending/stop:
+    post:
+      operationId: stopSending
+      tags: [sending]
+      summary: Зупинити всі відправлення
+      description: |
+        US-06, AC-15. PIN не потрібен. Нових Submission цього акаунту немає через ≤ 5 с. Submission,
+        яка вже виконується, завершується. Unattended Mode вимикається, а Submission без Approval,
+        які ще не почалися, отримують `cancelled`. Схвалені лишаються в черзі. Повторний виклик
+        нічого не змінює.
+      responses:
+        "200":
+          description: Відправлення зупинено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SendingState" }
+              examples:
+                stopped: { $ref: "#/components/examples/SendingStopped" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/apply/sending/resume:
+    post:
+      operationId: resumeSending
+      tags: [sending]
+      summary: Відновити відправлення схвалених Application
+      description: |
+        US-06; AC-05, AC-15. Unattended Mode лишається вимкненим. Worker скасовує Submission, Approval
+        яких старіший за 72 години. Повторний виклик нічого не змінює.
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Відправлення відновлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SendingState" }
+              examples:
+                active: { $ref: "#/components/examples/SendingActive" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+
+  # ── Unattended Mode ──────────────────────────────────────────────────────────
+  /api/apply/unattended:
+    get:
+      operationId: getUnattended
+      tags: [unattended]
+      summary: Unattended Mode, Trial Run і Send Limits
+      description: |
+        US-05; AC-12, AC-13, AC-16, AC-25. Показує, скільки Submission лишилося до кінця Trial Run,
+        причину останнього вимкнення та підтримувані системи добору персоналу.
+      responses:
+        "200":
+          description: Поточний стан
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnattendedState" }
+              examples:
+                trial_run: { $ref: "#/components/examples/UnattendedOff" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    put:
+      operationId: enableUnattended
+      tags: [unattended]
+      summary: Увімкнути Unattended Mode
+      description: |
+        US-05; AC-12, AC-25. Сервер рахує Trial Run знову. Кожне ввімкнення починає новий відлік:
+        режим бере тільки вакансії, знайдені після нього (AC-29). Якщо режим уже ввімкнено,
+        зберігаються тільки нові межі, а час увімкнення не змінюється.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UnattendedEnable" }
+            example: { allowed_ats: [greenhouse], min_score: 80, daily_limit: 5 }
+      responses:
+        "200":
+          description: Режим увімкнено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnattendedState" }
+              examples:
+                enabled: { $ref: "#/components/examples/UnattendedOn" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "409":
+          description: Trial Run не завершено або відправлення зупинено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                master_cv_not_confirmed:
+                  value: { code: apply.master_cv_not_confirmed, message: "Підтвердьте Master CV." }
+                trial_run_incomplete:
+                  summary: AC-12
+                  value: { code: apply.trial_run_incomplete, message: "Trial Run не завершено.", details: { confirmed: 12, required: 20, remaining: 8 } }
+                sending_stopped:
+                  value: { code: apply.sending_stopped, message: "Спочатку відновіть відправлення." }
+        "422": { $ref: "#/components/responses/SendLimitsInvalid" }
+    patch:
+      operationId: updateSendLimits
+      tags: [unattended]
+      summary: Змінити Send Limits або дозволені системи
+      description: |
+        US-05, AC-25. Не вмикає режим. Доки режим увімкнено, список дозволених систем не може бути
+        порожнім. Якщо хоча б одне значення неправильне, система нічого не зберігає.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SendLimitsUpdate" }
+            example: { min_score: 85 }
+      responses:
+        "200":
+          description: Значення збережено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnattendedState" }
+              examples:
+                updated: { $ref: "#/components/examples/UnattendedOn" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "422": { $ref: "#/components/responses/SendLimitsInvalid" }
+    delete:
+      operationId: disableUnattended
+      tags: [unattended]
+      summary: Вимкнути тільки Unattended Mode
+      description: |
+        US-05, US-06. Схвалені Application система відправляє далі. Submission без Approval, які ще не
+        почалися, отримують `cancelled` (AC-38). Повторний виклик нічого не змінює.
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Режим вимкнено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnattendedState" }
+              examples:
+                disabled: { $ref: "#/components/examples/UnattendedOff" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+
+  # ── Blocklist ────────────────────────────────────────────────────────────────
+  /api/apply/blocklist:
+    get:
+      operationId: listBlocklist
+      tags: [blocklist]
+      summary: Записи Blocklist
+      description: |
+        US-07, AC-17. Перегляд потребує PIN, бо список містить назву поточного роботодавця (рішення
+        Job Seeker, 2026-12-23; api-sync-report.md, OQ-01).
+      x-requires-pin-unlock: true
+      security: *human
+      parameters:
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сторінка списку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BlocklistPage" }
+              example:
+                items:
+                  - { id: "00000000-0000-4000-8000-000000000040", name: "Example GmbH", kind: current_employer, created_at: "2026-12-23T08:00:00Z" }
+                has_next: false
+                has_prev: false
+                next_cursor: null
+                no_current_employer_confirmed_at: null
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+    post:
+      operationId: createBlocklistEntry
+      tags: [blocklist]
+      summary: Додати компанію до Blocklist
+      description: |
+        US-07, AC-17. Поточного роботодавця задає `setCurrentEmployer`. Worker перевіряє Blocklist
+        перед натисканням «відправити», тому новий запис діє також для Submission у черзі.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BlocklistEntryCreate" }
+            example: { name: "Sample AG", kind: other }
+      responses:
+        "201":
+          description: Запис створено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BlocklistEntry" }
+              example: { id: "00000000-0000-4000-8000-000000000041", name: "Sample AG", kind: other, created_at: "2026-12-23T08:05:00Z" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "409": { $ref: "#/components/responses/BlocklistDuplicate" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+
+  /api/apply/blocklist/{entry_id}:
+    delete:
+      operationId: deleteBlocklistEntry
+      tags: [blocklist]
+      summary: Видалити запис Blocklist
+      description: |
+        US-07. Видаляє також підтвердження «це інша компанія» для цього запису. Якщо видалити
+        поточного роботодавця, Approval знову вимагає указати його (AC-18).
+      x-requires-pin-unlock: true
+      security: *human
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+          example: "00000000-0000-4000-8000-000000000041"
+      responses:
+        "204":
+          description: Запис видалено
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404":
+          description: Запису немає в цьому акаунті
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.blocklist_entry_not_found, message: "Запис не знайдено." }
+
+  /api/apply/current-employer:
+    put:
+      operationId: setCurrentEmployer
+      tags: [blocklist]
+      summary: Указати поточного роботодавця або підтвердити, що його немає
+      description: |
+        US-07, AC-18. Замінює запис `current_employer`. Компанії з `related` додаються до Blocklist;
+        наявні записи не видаляються. `no_current_employer: true` видаляє запис `current_employer`.
+        Усі зміни — в одній транзакції.
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurrentEmployer" }
+            examples:
+              employed:
+                value: { name: "Example GmbH", related: ["Example Holding SE"] }
+              none:
+                value: { no_current_employer: true }
+      responses:
+        "200":
+          description: Відповідь збережено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurrentEmployerState" }
+              example:
+                current_employer: { id: "00000000-0000-4000-8000-000000000040", name: "Example GmbH", kind: current_employer, created_at: "2026-12-23T08:00:00Z" }
+                related:
+                  - { id: "00000000-0000-4000-8000-000000000042", name: "Example Holding SE", kind: related, created_at: "2026-12-23T08:00:00Z" }
+                no_current_employer_confirmed_at: null
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+
+  # ── Verified Answers ─────────────────────────────────────────────────────────
+  /api/apply/verified-answers:
+    get:
+      operationId: listVerifiedAnswers
+      tags: [verified-answers]
+      summary: Збережені Verified Answer
+      description: US-03; AC-02, AC-07, AC-32.
+      x-requires-pin-unlock: true
+      security: *human
+      parameters:
+        - name: kind
+          in: query
+          schema: { $ref: "#/components/schemas/AnswerKind" }
+        - name: country
+          in: query
+          schema: { $ref: "#/components/schemas/CountryCode" }
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сторінка списку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerifiedAnswerPage" }
+              example:
+                items:
+                  - id: "00000000-0000-4000-8000-000000000050"
+                    kind: "work_permit"
+                    country: "DE"
+                    value: "yes"
+                    origin: "job_seeker"
+                    confirmed_at: "2026-12-23T08:00:00Z"
+                    expires_at: null
+                    phrasings: [{ id: "00000000-0000-4000-8000-000000000051", text: "Haben Sie eine Arbeitserlaubnis für Deutschland?", lang: "de" }]
+                    created_at: "2026-12-23T08:00:00Z"
+                    updated_at: "2026-12-23T08:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+    post:
+      operationId: createVerifiedAnswer
+      tags: [verified-answers]
+      summary: Додати Verified Answer
+      description: |
+        US-03, AC-32. Наприклад, дозвіл на роботу для нової країни. Відповідь ще не має формулювань,
+        тому система просить одне підтвердження, коли вперше бачить питання (AC-07).
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerifiedAnswerCreate" }
+            example: { kind: work_permit, country: DE, value: "yes" }
+      responses:
+        "201":
+          description: Відповідь створено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerifiedAnswer" }
+              examples:
+                created: { $ref: "#/components/examples/VerifiedAnswer" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "409":
+          description: Відповідь для цього типу та країни вже є
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.answer_exists, message: "Така відповідь уже є.", details: { verified_answer_id: "00000000-0000-4000-8000-000000000050" } }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+
+  /api/apply/verified-answers/{answer_id}:
+    parameters:
+      - name: answer_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+        example: "00000000-0000-4000-8000-000000000050"
+    patch:
+      operationId: updateVerifiedAnswer
+      tags: [verified-answers]
+      summary: Змінити або знову підтвердити відповідь
+      description: |
+        US-03, AC-07. Кожен виклик оновлює `confirmed_at`, тому 90 днів починаються знову. Виклик з
+        наявним значенням — це повторне підтвердження. Якщо значення змінилося, система скасовує
+        Submission у черзі, які використовують цю відповідь, з причиною `answer_removed`, і
+        переводить їхні Application у `needs_input` (рішення Job Seeker, data-model §Data rules).
+      x-requires-pin-unlock: true
+      security: *human
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerifiedAnswerUpdate" }
+            example: { value: "yes" }
+      responses:
+        "200":
+          description: Відповідь збережено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerifiedAnswerChange" }
+              example:
+                answer:
+                  id: "00000000-0000-4000-8000-000000000050"
+                  kind: "work_permit"
+                  country: "DE"
+                  value: "yes"
+                  origin: "job_seeker"
+                  confirmed_at: "2026-12-23T08:00:00Z"
+                  expires_at: null
+                  phrasings: [{ id: "00000000-0000-4000-8000-000000000051", text: "Haben Sie eine Arbeitserlaubnis für Deutschland?", lang: "de" }]
+                  created_at: "2026-12-23T08:00:00Z"
+                  updated_at: "2026-12-23T08:00:00Z"
+                cancelled_submission_ids: []
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/AnswerNotFound" }
+        "422": { $ref: "#/components/responses/InvalidValue" }
+    delete:
+      operationId: deleteVerifiedAnswer
+      tags: [verified-answers]
+      summary: Видалити Verified Answer
+      description: |
+        US-03, AC-02. Видаляє також її формулювання. Submission у черзі, які використовують цю
+        відповідь, отримують `cancelled`. Submission у стані `running` або `clicking` завершується.
+      x-requires-pin-unlock: true
+      security: *human
+      responses:
+        "200":
+          description: Відповідь видалено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerifiedAnswerChange" }
+              example:
+                answer: null
+                cancelled_submission_ids: ["00000000-0000-4000-8000-000000000030"]
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404": { $ref: "#/components/responses/AnswerNotFound" }
+
+  # ── Trusted sources ──────────────────────────────────────────────────────────
+  /api/apply/master-cvs:
+    get:
+      operationId: listMasterCvs
+      tags: [sources]
+      summary: Базові CV та стан підтвердження
+      description: |
+        US-01; AC-01, AC-02. Підтвердження чинне тільки тоді, коли поточний хеш збігається зі
+        збереженим.
+      parameters:
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сторінка списку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MasterCvPage" }
+              example:
+                items:
+                  - resume_id: "00000000-0000-4000-8000-000000000070"
+                    name: "Test CV"
+                    content_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                    confirmed: true
+                    confirmed_at: "2026-12-23T08:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/apply/master-cvs/{resume_id}/confirmation:
+    post:
+      operationId: confirmMasterCv
+      tags: [sources]
+      summary: Підтвердити базове CV як Master CV
+      description: |
+        US-01; AC-02 (ADR-0008). Акаунт має тільки один Master CV: підтвердження нового в тій самій
+        транзакції скасовує попереднє (рішення Job Seeker, 2026-12-23). Кожна зміна CV скасовує
+        підтвердження.
+      x-requires-pin-unlock: true
+      security: *human
+      parameters:
+        - name: resume_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+          example: "00000000-0000-4000-8000-000000000070"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContentConfirmation" }
+            example: { content_hash: "0000000000000000000000000000000000000000000000000000000000000000" }
+      responses:
+        "200":
+          description: Master CV підтверджено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MasterCv" }
+              examples:
+                confirmed: { $ref: "#/components/examples/MasterCv" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404":
+          description: Базового CV немає в цьому акаунті
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.master_cv_not_found, message: "CV не знайдено." }
+        "409": { $ref: "#/components/responses/ContentChanged" }
+
+  /api/apply/companies:
+    get:
+      operationId: listApplyCompanies
+      tags: [sources]
+      summary: Компанії та стан підтвердження для Unattended Mode
+      description: |
+        US-05, AC-13. Unattended Mode бере вакансії тільки з кар'єрних сторінок підтверджених
+        компаній (SAD §1).
+      parameters:
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сторінка списку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplyCompanyPage" }
+              example:
+                items:
+                  - company_id: "00000000-0000-4000-8000-000000000080"
+                    name: "Example GmbH"
+                    scrape_urls: ["https://jobs.example.test"]
+                    content_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                    confirmed: true
+                    confirmed_at: "2026-12-23T08:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/apply/companies/{company_id}/confirmation:
+    post:
+      operationId: confirmApplyCompany
+      tags: [sources]
+      summary: Підтвердити компанію як джерело для Unattended Mode
+      description: |
+        US-05, AC-13 (ADR-0006). Зміна назви або посилань компанії скасовує підтвердження.
+      x-requires-pin-unlock: true
+      security: *human
+      parameters:
+        - name: company_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+          example: "00000000-0000-4000-8000-000000000080"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContentConfirmation" }
+            example: { content_hash: "0000000000000000000000000000000000000000000000000000000000000000" }
+      responses:
+        "200":
+          description: Компанію підтверджено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApplyCompany" }
+              examples:
+                confirmed: { $ref: "#/components/examples/ApplyCompany" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/PinRequired" }
+        "404":
+          description: Компанії немає в цьому акаунті
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { code: apply.company_not_found, message: "Компанію не знайдено." }
+        "409": { $ref: "#/components/responses/ContentChanged" }
+
+components:
+
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: jn_session
+      description: Пароль інсталяції. Не потрібен, доки пароль не встановлено.
+    AccountCookie:
+      type: apiKey
+      in: cookie
+      name: jn_account
+      description: |
+        Підписаний акаунт цього браузера; містить також дозвіл PIN. Для читання не потрібен, якщо
+        інсталяція має один акаунт. `unlockWithPin` створює його.
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Пароль інсталяції для API-клієнтів. Не відкриває дії тільки для людини.
+    AccountToken:
+      type: apiKey
+      in: header
+      name: X-Account-Token
+      description: Підписаний токен акаунту для API-клієнтів.
+
+  parameters:
+    ApplicationId:
+      name: id
+      in: path
+      required: true
+      description: Ідентифікатор Application (`application_packages.id`)
+      schema: { type: string, format: uuid }
+      example: "00000000-0000-4000-8000-000000000020"
+    SubmissionId:
+      name: id
+      in: path
+      required: true
+      description: Ідентифікатор Submission
+      schema: { type: string, format: uuid }
+      example: "00000000-0000-4000-8000-000000000030"
+    After:
+      name: after
+      in: query
+      description: Курсор. Сторінка починається після цього елемента
+      schema: { type: string, maxLength: 200 }
+    Before:
+      name: before
+      in: query
+      description: Курсор. Сторінка закінчується перед цим елементом. Не поєднуйте з `after`
+      schema: { type: string, maxLength: 200 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Ключ, який створює клієнт. Повтор із тим самим ключем повертає перший результат протягом 24
+        годин. Схема бази не має колонки для ключа: backend — один процес і тримає ключі в пам'яті.
+        Після перезапуску від дублювання захищають унікальні індекси `uq_application_packages_job`
+        і `uq_submissions_package_live`.
+      schema: { type: string, format: uuid }
+      example: "00000000-0000-4000-8000-000000000001"
+
+  examples:
+    ApplicationSummary:
+      summary: Готова до Approval
+      value:
+        id: "00000000-0000-4000-8000-000000000020"
+        job_id: "00000000-0000-4000-8000-000000000010"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        origin: "manual"
+        status: "ready"
+        reason_code: null
+        ats: "greenhouse"
+        submitted_at: null
+        submitted_via: null
+        copies_purged_at: null
+        created_at: "2026-12-23T08:00:00Z"
+        updated_at: "2026-12-23T08:04:00Z"
+    ApplicationPreparing:
+      summary: Підготовка триває
+      value:
+        id: "00000000-0000-4000-8000-000000000020"
+        job_id: "00000000-0000-4000-8000-000000000010"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        origin: "manual"
+        status: "preparing"
+        reason_code: null
+        ats: "greenhouse"
+        submitted_at: null
+        submitted_via: null
+        copies_purged_at: null
+        created_at: "2026-12-23T08:00:00Z"
+        updated_at: "2026-12-23T08:00:00Z"
+    ApplicationWithdrawn:
+      summary: Job Seeker відмовився
+      value:
+        id: "00000000-0000-4000-8000-000000000020"
+        job_id: "00000000-0000-4000-8000-000000000010"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        origin: "manual"
+        status: "withdrawn"
+        reason_code: null
+        ats: "greenhouse"
+        submitted_at: null
+        submitted_via: null
+        copies_purged_at: null
+        created_at: "2026-12-23T08:00:00Z"
+        updated_at: "2026-12-23T08:04:00Z"
+    ApplicationManual:
+      summary: Подано вручну
+      value:
+        id: "00000000-0000-4000-8000-000000000020"
+        job_id: "00000000-0000-4000-8000-000000000010"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        origin: "manual"
+        status: "submitted"
+        reason_code: null
+        ats: "greenhouse"
+        submitted_at: "2026-12-23T09:30:00Z"
+        submitted_via: "manual"
+        copies_purged_at: null
+        created_at: "2026-12-23T08:00:00Z"
+        updated_at: "2026-12-23T08:04:00Z"
+    ApplicationPurged:
+      summary: Копії видалено
+      value:
+        id: "00000000-0000-4000-8000-000000000020"
+        job_id: "00000000-0000-4000-8000-000000000010"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        origin: "manual"
+        status: "submitted"
+        reason_code: null
+        ats: "greenhouse"
+        submitted_at: "2026-12-23T09:03:00Z"
+        submitted_via: "approval"
+        copies_purged_at: "2026-12-23T12:00:00Z"
+        created_at: "2026-12-23T08:00:00Z"
+        updated_at: "2026-12-23T08:04:00Z"
+    ApplicationDetail:
+      summary: Повна Application
+      value:
+        id: "00000000-0000-4000-8000-000000000020"
+        job_id: "00000000-0000-4000-8000-000000000010"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        origin: "manual"
+        status: "ready"
+        reason_code: null
+        ats: "greenhouse"
+        submitted_at: null
+        submitted_via: null
+        copies_purged_at: null
+        created_at: "2026-12-23T08:00:00Z"
+        updated_at: "2026-12-23T08:04:00Z"
+        company_id: "00000000-0000-4000-8000-000000000080"
+        resume_id: "00000000-0000-4000-8000-000000000071"
+        cover_letter_id: "00000000-0000-4000-8000-000000000072"
+        application_id: null
+        reason_detail: null
+        form_url: "https://jobs.example.test/apply/1"
+        form_source: "career_page"
+        form_read_status: "done"
+        questions: [{ question_id: "q1", text: "Haben Sie eine Arbeitserlaubnis für Deutschland?", required: true, options: ["Ja", "Nein"], kind: "work_permit", country: "DE", value: "Ja", source: "verified_answer", verified_answer_id: "00000000-0000-4000-8000-000000000050" }]
+        consents: [{ consent_id: "c1", text: "Test consent", required: true, accepted: true }, { consent_id: "c2", text: "Test talent pool consent", required: false, accepted: false }]
+        facts: [{ fact_id: "f1", text: "Test fact", document: "cv", source: "master_cv", source_ref: "work[0].highlights[1]" }]
+        open_items: []
+        current_snapshot: { id: "00000000-0000-4000-8000-000000000060", version: 1, sha256: "0000000000000000000000000000000000000000000000000000000000000000", has_cover_letter: true, created_at: "2026-12-23T08:04:00Z" }
+        submissions: []
+    SubmissionQueued:
+      summary: У черзі
+      value:
+        id: "00000000-0000-4000-8000-000000000030"
+        package_id: "00000000-0000-4000-8000-000000000020"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        mode: "approval"
+        status: "queued"
+        attempt: 0
+        reason_code: null
+        approved_at: "2026-12-23T09:00:00Z"
+        approval_expires_at: "2026-12-26T09:00:00Z"
+        created_at: "2026-12-23T09:00:00Z"
+        started_at: null
+        clicked_at: null
+        finished_at: null
+        resolved_at: null
+        marked_error_at: null
+    SubmissionCancelled:
+      summary: Прибрано з черги
+      value:
+        id: "00000000-0000-4000-8000-000000000030"
+        package_id: "00000000-0000-4000-8000-000000000020"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        mode: "approval"
+        status: "cancelled"
+        attempt: 0
+        reason_code: "removed_from_queue"
+        approved_at: "2026-12-23T09:00:00Z"
+        approval_expires_at: "2026-12-26T09:00:00Z"
+        created_at: "2026-12-23T09:00:00Z"
+        started_at: null
+        clicked_at: null
+        finished_at: "2026-12-23T09:01:00Z"
+        resolved_at: null
+        marked_error_at: null
+    SubmissionConfirmed:
+      summary: Job Seeker підтвердив результат
+      value:
+        id: "00000000-0000-4000-8000-000000000030"
+        package_id: "00000000-0000-4000-8000-000000000020"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        mode: "approval"
+        status: "confirmed"
+        attempt: 1
+        reason_code: null
+        approved_at: "2026-12-23T09:00:00Z"
+        approval_expires_at: "2026-12-26T09:00:00Z"
+        created_at: "2026-12-23T09:00:00Z"
+        started_at: "2026-12-23T09:01:00Z"
+        clicked_at: "2026-12-23T09:02:00Z"
+        finished_at: "2026-12-23T09:03:00Z"
+        resolved_at: "2026-12-23T10:00:00Z"
+        marked_error_at: null
+    SubmissionMarkedError:
+      summary: Позначено помилку
+      value:
+        id: "00000000-0000-4000-8000-000000000030"
+        package_id: "00000000-0000-4000-8000-000000000020"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        mode: "approval"
+        status: "confirmed"
+        attempt: 1
+        reason_code: null
+        approved_at: "2026-12-23T09:00:00Z"
+        approval_expires_at: "2026-12-26T09:00:00Z"
+        created_at: "2026-12-23T09:00:00Z"
+        started_at: "2026-12-23T09:01:00Z"
+        clicked_at: "2026-12-23T09:02:00Z"
+        finished_at: "2026-12-23T09:03:00Z"
+        resolved_at: null
+        marked_error_at: "2026-12-23T11:00:00Z"
+    SubmissionDetail:
+      summary: Точний запис
+      value:
+        id: "00000000-0000-4000-8000-000000000030"
+        package_id: "00000000-0000-4000-8000-000000000020"
+        company: "Example GmbH"
+        title: "Technical Lead"
+        mode: "approval"
+        status: "confirmed"
+        attempt: 1
+        reason_code: null
+        approved_at: "2026-12-23T09:00:00Z"
+        approval_expires_at: "2026-12-26T09:00:00Z"
+        created_at: "2026-12-23T09:00:00Z"
+        started_at: "2026-12-23T09:01:00Z"
+        clicked_at: "2026-12-23T09:02:00Z"
+        finished_at: "2026-12-23T09:03:00Z"
+        resolved_at: null
+        marked_error_at: null
+        reason_detail: null
+        confirmation_text: "Test confirmation"
+        content: { snapshot: { id: "00000000-0000-4000-8000-000000000060", version: 1, sha256: "0000000000000000000000000000000000000000000000000000000000000000", has_cover_letter: true, created_at: "2026-12-23T08:04:00Z" }, form_url: "https://jobs.example.test/apply/1", questions: [{ question_id: "q1", text: "Haben Sie eine Arbeitserlaubnis für Deutschland?", required: true, options: ["Ja", "Nein"], kind: "work_permit", country: "DE", value: "Ja", source: "verified_answer", verified_answer_id: "00000000-0000-4000-8000-000000000050" }], consents: [{ consent_id: "c1", text: "Test consent", required: true, accepted: true }, { consent_id: "c2", text: "Test talent pool consent", required: false, accepted: false }], facts: [{ fact_id: "f1", text: "Test fact", document: "cv", source: "master_cv", source_ref: "work[0].highlights[1]" }] }
+    SendingActive:
+      summary: Відправлення активне
+      value:
+        stopped_at: null
+        unattended_enabled: false
+        queued_count: 1
+        running: null
+        worker_last_seen_at: "2026-12-23T09:00:00Z"
+        next_submission_not_before: null
+    SendingStopped:
+      summary: Відправлення зупинено
+      value:
+        stopped_at: "2026-12-23T09:05:00Z"
+        unattended_enabled: false
+        queued_count: 1
+        running: null
+        worker_last_seen_at: "2026-12-23T09:00:00Z"
+        next_submission_not_before: null
+    UnattendedOff:
+      summary: Режим вимкнено
+      value:
+        enabled_at: null
+        off_reason: null
+        min_score: 80
+        daily_limit: 5
+        used_today: 0
+        allowed_ats: []
+        supported_ats: ["greenhouse"]
+        trial_run: { confirmed: 12, required: 20, remaining: 8, since: null }
+    UnattendedOn:
+      summary: Режим увімкнено
+      value:
+        enabled_at: "2026-12-23T09:00:00Z"
+        off_reason: null
+        min_score: 80
+        daily_limit: 5
+        used_today: 0
+        allowed_ats: ["greenhouse"]
+        supported_ats: ["greenhouse"]
+        trial_run: { confirmed: 20, required: 20, remaining: 0, since: null }
+    VerifiedAnswer:
+      summary: Дозвіл на роботу в Німеччині
+      value:
+        id: "00000000-0000-4000-8000-000000000050"
+        kind: "work_permit"
+        country: "DE"
+        value: "yes"
+        origin: "job_seeker"
+        confirmed_at: "2026-12-23T08:00:00Z"
+        expires_at: null
+        phrasings: [{ id: "00000000-0000-4000-8000-000000000051", text: "Haben Sie eine Arbeitserlaubnis für Deutschland?", lang: "de" }]
+        created_at: "2026-12-23T08:00:00Z"
+        updated_at: "2026-12-23T08:00:00Z"
+    MasterCv:
+      summary: Підтверджене CV
+      value:
+        resume_id: "00000000-0000-4000-8000-000000000070"
+        name: "Test CV"
+        content_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+        confirmed: true
+        confirmed_at: "2026-12-23T08:00:00Z"
+    ApplyCompany:
+      summary: Підтверджена компанія
+      value:
+        company_id: "00000000-0000-4000-8000-000000000080"
+        name: "Example GmbH"
+        scrape_urls: ["https://jobs.example.test"]
+        content_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+        confirmed: true
+        confirmed_at: "2026-12-23T08:00:00Z"
+
+  responses:
+    Unauthenticated:
+      description: Немає сесії або не вибрано акаунт. Відповідає наявний middleware
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MiddlewareError" }
+          example: { detail: account_required }
+    PinRequired:
+      description: Дія потребує PIN або її може виконати тільки людина (ADR-0006)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            pin_required:
+              value: { code: apply.pin_required, message: "Введіть PIN." }
+            pin_not_set:
+              value: { code: apply.pin_not_set, message: "Спочатку встановіть PIN акаунту." }
+            human_only:
+              value: { code: apply.human_only, message: "Цю дію може виконати тільки людина в dashboard." }
+    ApplicationNotFound:
+      description: Application немає в цьому акаунті (AC-22)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.application_not_found, message: "Application не знайдено." }
+    CopyFailed:
+      description: Система не змогла створити PDF. Жодної зміни не збережено, запит можна повторити
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.copy_failed, message: "PDF не створено. Нічого не збережено." }
+    SubmissionNotFound:
+      description: Submission немає в цьому акаунті (AC-22)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.submission_not_found, message: "Submission не знайдено." }
+    AnswerNotFound:
+      description: Verified Answer немає в цьому акаунті (AC-22)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.answer_not_found, message: "Verified Answer не знайдено." }
+    InvalidState:
+      description: Поточний стан не дозволяє цю дію
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.invalid_state, message: "Поточний стан не дозволяє цю дію.", details: { status: clicking } }
+    InvalidValue:
+      description: Значення не підходить
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.invalid_value, message: "Неправильне значення.", details: { field: limit } }
+    SendLimitsInvalid:
+      description: Значення поза діапазоном, немає дозволеної системи або система не підтримується (AC-25)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            out_of_range:
+              value: { code: apply.out_of_range, message: "Оцінка має бути від 70 до 100.", details: { field: min_score, minimum: 70, maximum: 100 } }
+            no_allowed_ats:
+              value: { code: apply.no_allowed_ats, message: "Дозвольте хоча б одну систему добору персоналу." }
+            ats_not_supported:
+              value: { code: apply.ats_not_supported, message: "Ця система не підтримується.", details: { ats: [example] } }
+    BlocklistDuplicate:
+      description: Компанія з такою самою нормалізованою назвою вже є
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.blocklist_duplicate, message: "Ця компанія вже у Blocklist." }
+    ContentChanged:
+      description: Вміст змінився після того, як Job Seeker його побачив
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { code: apply.content_changed, message: "Дані змінилися. Перевірте їх знову." }
+
+  schemas:
+
+    # ── Errors ─────────────────────────────────────────────────────────────────
+    Error:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code: { type: string, pattern: "^[a-z_]+\\.[a-z_]+$" }
+        message: { type: string }
+        details:
+          type: [object, "null"]
+          description: Додатковий контекст. Форму для кожного коду показують приклади
+    MiddlewareError:
+      type: object
+      description: |
+        Наявна форма відповідей middleware: 401 (`API key required`, `Invalid API key`,
+        `account_required`, `invalid_account_token`), 409 `account_changed` для запису з вкладки
+        іншого акаунту та 503 для зайнятої бази. Ця функція її не змінює.
+      required: [detail]
+      properties:
+        detail: { type: string }
+
+    # ── Shared values ──────────────────────────────────────────────────────────
+    CountryCode:
+      type: string
+      description: ISO 3166-1 alpha-2
+      pattern: "^[A-Z]{2}$"
+    Sha256:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+    Ats:
+      type: string
+      maxLength: 32
+      description: Система добору персоналу; ті самі значення, що в `jobs.apply_ats`
+    ApplicationStatus:
+      type: string
+      enum: [preparing, paused, needs_input, ready, approved, submitted, unconfirmed, handoff, closed, withdrawn]
+    SubmissionStatus:
+      type: string
+      enum: [queued, running, clicking, confirmed, unconfirmed, failed, handoff, cancelled]
+    AnswerKind:
+      type: string
+      enum: [work_permit, work_permit_type, visa_sponsorship_now, visa_sponsorship_future, salary, notice_period, start_date, language_level, fact, other]
+    ReasonCode:
+      type: string
+      maxLength: 40
+      description: |
+        Причина Handoff, скасування, блокування або невиконана умова AC-13.
+
+        - AC-10, AC-11, AC-30: `channel_unsupported`, `form_unreadable`, `captcha_required`,
+          `login_required`, `form_structure_unknown`, `value_rejected`, `technical_failure`
+        - AC-05, AC-06: `content_changed`, `approval_expired`, `vacancy_closed`
+        - AC-17, AC-19, AC-23: `blocklist_match`, `company_similar`, `employer_unknown`, `role_similar`
+        - AC-13, AC-29: `answer_not_verified`, `score_below_minimum`, `ats_not_allowed`,
+          `consent_not_allowed`, `source_not_trusted`, `daily_limit_reached`
+        - AC-15, AC-16, AC-21, AC-27: `sending_stopped`, `unattended_off`, `removed_from_queue`,
+          `not_received`, `ai_unavailable`
+        - `answer_removed`: Job Seeker змінив або видалив Verified Answer
+        - `hidden`: причину видно тільки після PIN; у базі цього значення немає
+      enum:
+        - channel_unsupported
+        - form_unreadable
+        - captcha_required
+        - login_required
+        - form_structure_unknown
+        - value_rejected
+        - technical_failure
+        - content_changed
+        - approval_expired
+        - vacancy_closed
+        - blocklist_match
+        - company_similar
+        - employer_unknown
+        - role_similar
+        - answer_not_verified
+        - score_below_minimum
+        - ats_not_allowed
+        - consent_not_allowed
+        - source_not_trusted
+        - daily_limit_reached
+        - sending_stopped
+        - unattended_off
+        - removed_from_queue
+        - not_received
+        - ai_unavailable
+        - answer_removed
+        - hidden
+
+    # ── PIN ────────────────────────────────────────────────────────────────────
+    UnlockRequest:
+      type: object
+      required: [pin]
+      additionalProperties: false
+      properties:
+        pin: { type: string, pattern: "^[0-9]{4}$" }
+    UnlockState:
+      type: object
+      required: [has_pin, unlocked_until]
+      additionalProperties: false
+      properties:
+        has_pin: { type: boolean }
+        unlocked_until:
+          type: [string, "null"]
+          format: date-time
+          description: null — дії тільки для людини закрито
+
+    # ── Application ────────────────────────────────────────────────────────────
+    ApplicationCreate:
+      type: object
+      required: [job_id]
+      additionalProperties: false
+      dependentRequired:
+        form_url: [company]
+      properties:
+        job_id: { type: string, format: uuid }
+        form_url: { type: string, format: uri }
+        company: { type: string, minLength: 1 }
+    ApplicationPrepare:
+      type: object
+      description: Порожній об'єкт — нова підготовка з наявною формою
+      additionalProperties: false
+      dependentRequired:
+        form_url: [company]
+      properties:
+        form_url: { type: string, format: uri }
+        company: { type: string, minLength: 1 }
+    ApplicationSummary:
+      type: object
+      required: [id, job_id, company, title, origin, status, reason_code, ats, submitted_at, submitted_via, copies_purged_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        job_id:
+          type: [string, "null"]
+          format: uuid
+          description: null — вакансію видалено
+        company:
+          type: [string, "null"]
+          description: null — роботодавець невідомий, потрібен Approval (AC-19)
+        title: { type: string }
+        origin: { type: string, enum: [manual, unattended] }
+        status: { $ref: "#/components/schemas/ApplicationStatus" }
+        reason_code:
+          oneOf:
+            - $ref: "#/components/schemas/ReasonCode"
+            - type: "null"
+        ats:
+          oneOf:
+            - $ref: "#/components/schemas/Ats"
+            - type: "null"
+        submitted_at: { type: [string, "null"], format: date-time }
+        submitted_via:
+          type: [string, "null"]
+          enum: [approval, unattended, manual, null]
+        copies_purged_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ApplicationDetail:
+      type: object
+      unevaluatedProperties: false
+      allOf:
+        - $ref: "#/components/schemas/ApplicationSummary"
+      required: [company_id, resume_id, cover_letter_id, application_id, reason_detail, form_url, form_source, form_read_status, questions, consents, facts, open_items, current_snapshot, submissions]
+      properties:
+        company_id: { type: [string, "null"], format: uuid }
+        resume_id:
+          type: [string, "null"]
+          format: uuid
+          description: Tailored CV цього пакета
+        cover_letter_id:
+          type: [string, "null"]
+          format: uuid
+          description: Cover Letter цього пакета
+        application_id:
+          type: [string, "null"]
+          format: uuid
+          description: Рядок трекера після подачі
+        reason_detail:
+          type: [string, "null"]
+          description: Текст для Job Seeker, наприклад що змінилося або який запис Blocklist спрацював
+        form_url: { type: [string, "null"], format: uri }
+        form_source:
+          type: [string, "null"]
+          enum: [career_page, pasted, import, null]
+        form_read_status:
+          type: [string, "null"]
+          enum: [requested, reading, done, failed, null]
+        questions:
+          type: array
+          items: { $ref: "#/components/schemas/Question" }
+        consents:
+          type: array
+          items: { $ref: "#/components/schemas/Consent" }
+        facts:
+          type: array
+          items: { $ref: "#/components/schemas/Fact" }
+        open_items:
+          type: array
+          description: Порожній список — Application можна схвалити
+          items: { $ref: "#/components/schemas/OpenItem" }
+        current_snapshot:
+          oneOf:
+            - $ref: "#/components/schemas/Snapshot"
+            - type: "null"
+        submissions:
+          type: array
+          description: Усі спроби, найновіша перша
+          items: { $ref: "#/components/schemas/SubmissionSummary" }
+    Question:
+      type: object
+      description: Питання форми з відповіддю та її джерелом (AC-01)
+      required: [question_id, text, required, options, kind, country, value, source, verified_answer_id]
+      additionalProperties: false
+      properties:
+        question_id: { type: string }
+        text:
+          type: string
+          description: Питання так, як його написала форма
+        required: { type: boolean }
+        options:
+          type: array
+          description: Варіанти відповіді; порожній список — вільний текст
+          items: { type: string }
+        kind:
+          oneOf:
+            - $ref: "#/components/schemas/AnswerKind"
+            - type: "null"
+        country:
+          description: Країна, яку називає питання; null — форма її не називає (AC-09)
+          oneOf:
+            - $ref: "#/components/schemas/CountryCode"
+            - type: "null"
+        value:
+          type: [string, "null"]
+          description: null — відповіді немає, система не пропонує здогадку
+        source:
+          type: [string, "null"]
+          enum: [master_cv, verified_answer, model_draft, job_seeker, null]
+          description: |
+            `model_draft` — текст моделі (AC-08). `job_seeker` — Job Seeker змінив чернетку тільки
+            для цієї Application.
+        verified_answer_id: { type: [string, "null"], format: uuid }
+    Consent:
+      type: object
+      required: [consent_id, text, required, accepted]
+      additionalProperties: false
+      properties:
+        consent_id: { type: string }
+        text: { type: string }
+        required:
+          type: [boolean, "null"]
+          description: null — незрозуміло, чи згода обов'язкова; тоді потрібен Approval (AC-13)
+        accepted:
+          type: boolean
+          description: Необов'язкова згода має false, доки Job Seeker не вибере її (AC-24)
+    Fact:
+      type: object
+      required: [fact_id, text, document, source, source_ref]
+      additionalProperties: false
+      properties:
+        fact_id: { type: string }
+        text: { type: string }
+        document: { type: string, enum: [cv, cover_letter, answer] }
+        source:
+          type: [string, "null"]
+          enum: [master_cv, verified_answer, null]
+          description: null — факт без джерела блокує Approval (AC-02)
+        source_ref:
+          type: [string, "null"]
+          description: Місце в Master CV або ідентифікатор Verified Answer (ADR-0008)
+    OpenItem:
+      type: object
+      required: [kind, ref_id]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [answer_missing, answer_to_confirm, answer_expired, fact_without_source, document_missing]
+        ref_id:
+          type: string
+          description: Ідентифікатор питання чи факту або `cv` / `cover_letter`
+        suggested_answer:
+          description: Ймовірна Verified Answer для одного підтвердження (AC-07)
+          oneOf:
+            - $ref: "#/components/schemas/VerifiedAnswer"
+            - type: "null"
+    ApplicationDraftUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        open_answers:
+          type: array
+          items:
+            type: object
+            required: [question_id, value]
+            additionalProperties: false
+            properties:
+              question_id: { type: string }
+              value: { type: string }
+        consents:
+          type: array
+          items:
+            type: object
+            required: [consent_id, accepted]
+            additionalProperties: false
+            properties:
+              consent_id: { type: string }
+              accepted: { type: boolean }
+        fact_edits:
+          type: array
+          items:
+            type: object
+            required: [fact_id, new_text]
+            additionalProperties: false
+            properties:
+              fact_id: { type: string }
+              new_text:
+                type: [string, "null"]
+                description: null — видалити твердження
+    ApprovalRequest:
+      type: object
+      required: [snapshot_sha256]
+      additionalProperties: false
+      properties:
+        snapshot_sha256:
+          description: Хеш копії, яку бачить Job Seeker
+          $ref: "#/components/schemas/Sha256"
+        different_company_entry_ids:
+          type: array
+          description: Записи Blocklist, про які Job Seeker підтвердив «це інша компанія» (AC-17)
+          default: []
+          items: { type: string, format: uuid }
+        different_role_from:
+          type: array
+          description: Попередні заявки, про які Job Seeker підтвердив «це інша посада» (AC-23)
+          default: []
+          items: { $ref: "#/components/schemas/PreviousRef" }
+    PreviousRef:
+      type: object
+      description: Рівно одне з двох полів
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        package_id: { type: string, format: uuid }
+        application_id: { type: string, format: uuid }
+    QuestionAnswer:
+      oneOf:
+        - type: object
+          title: NewAnswer
+          required: [kind, value]
+          additionalProperties: false
+          properties:
+            kind: { $ref: "#/components/schemas/AnswerKind" }
+            country:
+              oneOf:
+                - $ref: "#/components/schemas/CountryCode"
+                - type: "null"
+            value: { type: string, minLength: 1 }
+        - type: object
+          title: ConfirmExisting
+          required: [verified_answer_id]
+          additionalProperties: false
+          properties:
+            verified_answer_id: { type: string, format: uuid }
+    FactConfirmation:
+      type: object
+      required: [text]
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+          description: Точний текст, який бачить Job Seeker
+    ManualSubmission:
+      type: object
+      additionalProperties: false
+      properties:
+        submitted_at:
+          type: string
+          format: date-time
+          description: Дата подачі, не в майбутньому. Без значення — поточний час
+    ApplicationPage:
+      type: object
+      required: [items, has_next, has_prev, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ApplicationSummary" }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+
+    # ── Snapshot and Submission ────────────────────────────────────────────────
+    Snapshot:
+      type: object
+      description: Незмінна копія (ADR-0003). PDF дає `getSnapshotDocument`
+      required: [id, version, sha256, has_cover_letter, created_at]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        sha256: { $ref: "#/components/schemas/Sha256" }
+        has_cover_letter: { type: boolean }
+        created_at: { type: string, format: date-time }
+    SubmissionSummary:
+      type: object
+      required: [id, package_id, company, title, mode, status, attempt, reason_code, approved_at, approval_expires_at, created_at, started_at, clicked_at, finished_at, resolved_at, marked_error_at]
+      properties:
+        id: { type: string, format: uuid }
+        package_id: { type: string, format: uuid }
+        company: { type: [string, "null"] }
+        title: { type: string }
+        mode: { type: string, enum: [approval, unattended] }
+        status: { $ref: "#/components/schemas/SubmissionStatus" }
+        attempt: { type: integer, minimum: 0, maximum: 2 }
+        reason_code:
+          oneOf:
+            - $ref: "#/components/schemas/ReasonCode"
+            - type: "null"
+        approved_at: { type: [string, "null"], format: date-time }
+        approval_expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: "`approved_at` + 72 години (AC-05); null в Unattended Mode"
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        clicked_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        resolved_at: { type: [string, "null"], format: date-time }
+        marked_error_at: { type: [string, "null"], format: date-time }
+    SubmissionDetail:
+      type: object
+      unevaluatedProperties: false
+      allOf:
+        - $ref: "#/components/schemas/SubmissionSummary"
+      required: [reason_detail, confirmation_text, content]
+      properties:
+        reason_detail: { type: [string, "null"] }
+        confirmation_text:
+          type: [string, "null"]
+          description: Підтвердження роботодавця (AC-03)
+        content:
+          description: null — Job Seeker видалив копії (AC-31)
+          oneOf:
+            - $ref: "#/components/schemas/SubmissionContent"
+            - type: "null"
+    SubmissionContent:
+      type: object
+      required: [snapshot, form_url, questions, consents, facts]
+      additionalProperties: false
+      properties:
+        snapshot: { $ref: "#/components/schemas/Snapshot" }
+        form_url: { type: [string, "null"], format: uri }
+        questions:
+          type: array
+          items: { $ref: "#/components/schemas/Question" }
+        consents:
+          type: array
+          items: { $ref: "#/components/schemas/Consent" }
+        facts:
+          type: array
+          items: { $ref: "#/components/schemas/Fact" }
+    SubmissionResult:
+      type: object
+      required: [received]
+      additionalProperties: false
+      properties:
+        received:
+          type: boolean
+          description: true — роботодавець отримав заявку
+    SubmissionPage:
+      type: object
+      required: [items, has_next, has_prev, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SubmissionSummary" }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+
+    # ── Sending and Unattended Mode ────────────────────────────────────────────
+    SendingState:
+      type: object
+      required: [stopped_at, unattended_enabled, queued_count, running, worker_last_seen_at, next_submission_not_before]
+      additionalProperties: false
+      properties:
+        stopped_at:
+          type: [string, "null"]
+          format: date-time
+          description: null — відправлення дозволено
+        unattended_enabled: { type: boolean }
+        queued_count: { type: integer, minimum: 0 }
+        running:
+          description: Submission цього акаунту у стані `running` або `clicking`
+          oneOf:
+            - $ref: "#/components/schemas/SubmissionSummary"
+            - type: "null"
+        worker_last_seen_at: { type: [string, "null"], format: date-time }
+        next_submission_not_before:
+          type: [string, "null"]
+          format: date-time
+          description: Кінець паузи 2 хв, спільної для всієї інсталяції
+    UnattendedState:
+      type: object
+      required: [enabled_at, off_reason, min_score, daily_limit, used_today, allowed_ats, supported_ats, trial_run]
+      additionalProperties: false
+      properties:
+        enabled_at:
+          type: [string, "null"]
+          format: date-time
+          description: null — режим вимкнено
+        off_reason:
+          type: [string, "null"]
+          enum: [three_failures, marked_error, sending_stopped, turned_off, null]
+        min_score: { type: integer, minimum: 70, maximum: 100, default: 80 }
+        daily_limit: { type: integer, minimum: 1, maximum: 10, default: 5 }
+        used_today:
+          type: integer
+          minimum: 0
+          description: Розпочаті Submission цього режиму за день у часовому поясі Europe/Berlin (AC-13)
+        allowed_ats:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/Ats" }
+        supported_ats:
+          type: array
+          description: |
+            Системи з адаптером і підтвердженими умовами використання. Список порожній, доки Job
+            Seeker не перевірив умови (spec §8)
+          items: { $ref: "#/components/schemas/Ats" }
+        trial_run: { $ref: "#/components/schemas/TrialRun" }
+    TrialRun:
+      type: object
+      required: [confirmed, required, remaining, since]
+      additionalProperties: false
+      properties:
+        confirmed: { type: integer, minimum: 0 }
+        required: { type: integer, const: 20 }
+        remaining: { type: integer, minimum: 0, maximum: 20 }
+        since:
+          type: [string, "null"]
+          format: date-time
+          description: Час останньої позначеної помилки
+    UnattendedEnable:
+      type: object
+      required: [allowed_ats, min_score, daily_limit]
+      additionalProperties: false
+      properties:
+        allowed_ats:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/Ats" }
+        min_score: { type: integer, minimum: 70, maximum: 100 }
+        daily_limit: { type: integer, minimum: 1, maximum: 10 }
+    SendLimitsUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        allowed_ats:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/Ats" }
+        min_score: { type: integer, minimum: 70, maximum: 100 }
+        daily_limit: { type: integer, minimum: 1, maximum: 10 }
+
+    # ── Blocklist ──────────────────────────────────────────────────────────────
+    BlocklistEntry:
+      type: object
+      required: [id, name, kind, created_at]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { type: string, enum: [current_employer, related, other] }
+        created_at: { type: string, format: date-time }
+    BlocklistEntryCreate:
+      type: object
+      required: [name, kind]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1 }
+        kind: { type: string, enum: [related, other] }
+    BlocklistPage:
+      type: object
+      required: [items, has_next, has_prev, next_cursor, no_current_employer_confirmed_at]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/BlocklistEntry" }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+        no_current_employer_confirmed_at: { type: [string, "null"], format: date-time }
+    CurrentEmployer:
+      oneOf:
+        - type: object
+          title: Employed
+          required: [name]
+          additionalProperties: false
+          properties:
+            name: { type: string, minLength: 1 }
+            related:
+              type: array
+              default: []
+              items: { type: string, minLength: 1 }
+        - type: object
+          title: NoCurrentEmployer
+          required: [no_current_employer]
+          additionalProperties: false
+          properties:
+            no_current_employer: { type: boolean, const: true }
+    CurrentEmployerState:
+      type: object
+      required: [current_employer, related, no_current_employer_confirmed_at]
+      additionalProperties: false
+      properties:
+        current_employer:
+          oneOf:
+            - $ref: "#/components/schemas/BlocklistEntry"
+            - type: "null"
+        related:
+          type: array
+          items: { $ref: "#/components/schemas/BlocklistEntry" }
+        no_current_employer_confirmed_at: { type: [string, "null"], format: date-time }
+
+    # ── Verified Answers ───────────────────────────────────────────────────────
+    VerifiedAnswer:
+      type: object
+      required: [id, kind, country, value, origin, confirmed_at, expires_at, phrasings, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/AnswerKind" }
+        country:
+          description: null — відповідь не залежить від країни
+          oneOf:
+            - $ref: "#/components/schemas/CountryCode"
+            - type: "null"
+        value: { type: string }
+        origin: { type: string, enum: [job_seeker, persona_copy] }
+        confirmed_at: { type: string, format: date-time }
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: "`confirmed_at` + 90 днів для `salary`, `notice_period` і `start_date`; інакше null (AC-07)"
+        phrasings:
+          type: array
+          items: { $ref: "#/components/schemas/AnswerPhrasing" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AnswerPhrasing:
+      type: object
+      required: [id, text, lang]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        text: { type: string }
+        lang:
+          type: [string, "null"]
+          enum: [de, en, null]
+    VerifiedAnswerCreate:
+      type: object
+      required: [kind, value]
+      additionalProperties: false
+      properties:
+        kind: { $ref: "#/components/schemas/AnswerKind" }
+        country:
+          description: Обов'язкова для `work_permit`, `work_permit_type` і `visa_sponsorship_*` (AC-09)
+          oneOf:
+            - $ref: "#/components/schemas/CountryCode"
+            - type: "null"
+        value: { type: string, minLength: 1 }
+    VerifiedAnswerUpdate:
+      type: object
+      required: [value]
+      additionalProperties: false
+      properties:
+        value: { type: string, minLength: 1 }
+    VerifiedAnswerChange:
+      type: object
+      required: [answer, cancelled_submission_ids]
+      additionalProperties: false
+      properties:
+        answer:
+          description: null — відповідь видалено
+          oneOf:
+            - $ref: "#/components/schemas/VerifiedAnswer"
+            - type: "null"
+        cancelled_submission_ids:
+          type: array
+          items: { type: string, format: uuid }
+    VerifiedAnswerPage:
+      type: object
+      required: [items, has_next, has_prev, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/VerifiedAnswer" }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+
+    # ── Trusted sources ────────────────────────────────────────────────────────
+    ContentConfirmation:
+      type: object
+      required: [content_hash]
+      additionalProperties: false
+      properties:
+        content_hash:
+          description: Хеш вмісту, який бачить Job Seeker
+          $ref: "#/components/schemas/Sha256"
+    MasterCv:
+      type: object
+      required: [resume_id, name, content_hash, confirmed, confirmed_at]
+      additionalProperties: false
+      properties:
+        resume_id: { type: string, format: uuid }
+        name: { type: string }
+        content_hash:
+          description: SHA-256 поточного `json_data`
+          $ref: "#/components/schemas/Sha256"
+        confirmed:
+          type: boolean
+          description: Поточний хеш збігається з підтвердженим
+        confirmed_at: { type: [string, "null"], format: date-time }
+    MasterCvPage:
+      type: object
+      required: [items, has_next, has_prev, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/MasterCv" }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+    ApplyCompany:
+      type: object
+      required: [company_id, name, scrape_urls, content_hash, confirmed, confirmed_at]
+      additionalProperties: false
+      properties:
+        company_id: { type: string, format: uuid }
+        name: { type: string }
+        scrape_urls:
+          type: array
+          items: { type: string }
+        content_hash:
+          description: SHA-256 поточної назви та `scrape_urls`
+          $ref: "#/components/schemas/Sha256"
+        confirmed: { type: boolean }
+        confirmed_at: { type: [string, "null"], format: date-time }
+    ApplyCompanyPage:
+      type: object
+      required: [items, has_next, has_prev, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ApplyCompany" }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+        next_cursor: { type: [string, "null"] }
